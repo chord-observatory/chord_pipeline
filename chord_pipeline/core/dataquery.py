@@ -179,6 +179,8 @@ class QueryAcquisitions(tasklib.base.MPILoggedTask):
         files : list
             The files, sorted by their absolute file index.
         """
+        # As ch_pipeline's QueryDatabase: search on rank 0 only and broadcast; an
+        # error on rank 0 is broadcast too, so that no rank is left waiting
         files, msg, err = None, None, None
         if self.comm.rank == 0:
             try:
@@ -186,6 +188,7 @@ class QueryAcquisitions(tasklib.base.MPILoggedTask):
             except Exception as e:  # noqa: BLE001 (re-raised on every rank)
                 err = e
         files, msg, err = self.comm.bcast((files, msg, err), root=0)
+        self.comm.Barrier()
         if err is not None:
             raise err
 

@@ -643,6 +643,22 @@ class TransitFitParams(ContainerPrototype):
         return self.index_map["component"]
 
 
+#: Per-input metrics of :class:`chord_pipeline.analysis.badinputs.FlagBadInputs`, in
+#: the order of the ``metric`` axis of :class:`InputMap`
+INPUTMAP_METRICS = (
+    "sky_rel",
+    "level",
+    "level_min",
+    "level_max",
+    "stab",
+    "z_stab",
+    "burst",
+    "burst2",
+    "rad",
+    "z_rad",
+)
+
+
 class InputMap(ContainerPrototype):
     """Description of the correlator inputs of a night, and which of them to use.
 
@@ -666,9 +682,14 @@ class InputMap(ContainerPrototype):
         The input is used.
     reason : (input,)
         Why an input is not used (empty for the inputs used).
+    metrics : (input, metric), optional
+        Metrics of the automatic bad-input tests
+        (:class:`~chord_pipeline.analysis.badinputs.FlagBadInputs`).
+    auto_bad : (input,), optional
+        The input fails one of these tests.
     """
 
-    _axes = ("input", "xyz")
+    _axes = ("input", "xyz", "metric")
 
     _dataset_spec: ClassVar = {
         "feed_positions": _small_dset(np.float64, ["input", "xyz"])
@@ -681,11 +702,14 @@ class InputMap(ContainerPrototype):
         "offline_good": _small_dset(bool, ["input"]) | {"initialise": True},
         "good": _small_dset(bool, ["input"]) | {"initialise": True},
         "reason": _small_dset("S256", ["input"]) | {"initialise": True},
+        "metrics": _small_dset(np.float64, ["input", "metric"]),
+        "auto_bad": _small_dset(bool, ["input"]),
     }
 
     def __init__(self, *args, **kwargs):
-        if "xyz" not in kwargs and "axes_from" not in kwargs:
-            kwargs["xyz"] = np.array([b"x", b"y", b"z"])
+        if "axes_from" not in kwargs:
+            kwargs.setdefault("xyz", np.array([b"x", b"y", b"z"]))
+            kwargs.setdefault("metric", np.array(INPUTMAP_METRICS, dtype="S16"))
         super().__init__(*args, **kwargs)
 
     def __getattr__(self, name):
