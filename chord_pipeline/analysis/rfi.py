@@ -16,6 +16,8 @@ frequency outside the 398-800 MHz TV band through ``tv_channels_flag``.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 from caput import config
 from caput.pipeline import tasklib
@@ -328,6 +330,15 @@ class RFISensitivityMask(tasklib.base.ContainerTask):
     and of the Sun (:func:`chord_util.rfi.bright_source_flag`), where SumThreshold
     flags real signal, and SumThreshold elsewhere (as in CHIME).
 
+    Channels in ``protect_bands`` (by default the Galactic HI line, whose level
+    follows the sky and differs from the neighbouring channels) are left out of
+    that test, and of the statistics of their neighbours, and are flagged instead
+    along time only (:func:`chord_util.rfi.time_mad_mask`): each channel against
+    its own moving median. A time is also flagged in a protected band when most
+    of the channels next to it are (broadband RFI too weak to stand out in a
+    single channel). A signal that is constant in time in a protected channel
+    (a steady tone) is not flagged.
+
     Attributes
     ----------
     mask_type : str
@@ -365,6 +376,22 @@ class RFISensitivityMask(tasklib.base.ContainerTask):
         for "combine". Default Cas A, Cyg A, Tau A, B0329+54.
     nsigma_source, nsigma_sun : float
         Half-width of those windows, in primary-beam sigmas. Defaults 1.0 and 3.0.
+    protect_bands : list of [float, float]
+        Frequency ranges (MHz) flagged along time only. Default [[1419.0, 1422.0]]:
+        Galactic HI within about +-300 km/s, including the yearly Doppler shift.
+        An empty list turns the protection off.
+    protect_window, protect_mad_window : int
+        Samples in the moving medians of the background and of the noise along
+        time. Default 31 and 181 (5 and 30 min at 10 s): shorter than a beam
+        crossing of the sky at 1420 MHz (~10 min), and robust to bursts.
+    protect_nsigma : float
+        Threshold of the time-only test. Default 5.0.
+    protect_broadband_frac : float, optional
+        Flag a time in a protected band when more than this fraction of the
+        channels within ``protect_broadband_width`` MHz of it (outside it, and not
+        flagged all night) are flagged. Default 0.5; None to turn it off.
+    protect_broadband_width : float
+        Default 5.0 MHz.
     """
 
     mask_type = config.enum(["mad", "sumthreshold", "combine"], default="combine")
@@ -388,6 +415,12 @@ class RFISensitivityMask(tasklib.base.ContainerTask):
     sources = config.list_type(str, default=["CAS_A", "CYG_A", "TAU_A", "B0329+54"])
     nsigma_source = config.Property(proptype=float, default=1.0)
     nsigma_sun = config.Property(proptype=float, default=3.0)
+    protect_bands = config.Property(proptype=list, default=[[1419.0, 1422.0]])
+    protect_window = config.Property(proptype=int, default=31)
+    protect_mad_window = config.Property(proptype=int, default=181)
+    protect_nsigma = config.Property(proptype=float, default=5.0)
+    protect_broadband_frac = config.Property(proptype=_float_or_none, default=0.5)
+    protect_broadband_width = config.Property(proptype=float, default=5.0)
 
     def process(self, sens):
         """Make the mask.
@@ -422,6 +455,8 @@ class RFISensitivityMask(tasklib.base.ContainerTask):
         static = crfi.frequency_mask(freq, timestamp=times[0])
         for lo, hi in self.unmask_bands:
             static &= ~((freq >= lo) & (freq <= hi))
+        protect = _in_bands(freq, self.protect_bands)
+
         madtimes = None
         if self.mask_type == "combine":
             madtimes = crfi.bright_source_flag(
@@ -441,9 +476,11 @@ class RFISensitivityMask(tasklib.base.ContainerTask):
             ratio = np.where(
                 missing, 0.0, measured[:, k] / np.where(missing, 1.0, radiometer[:, k])
             )
+            initial = missing | static[:, np.newaxis]
             m, stats = crfi.mad_sumthreshold_mask(
                 ratio,
-                missing | static[:, np.newaxis],
+                # The protected channels are left out of the test and its statistics
+                initial | protect[:, np.newaxis],
                 freq,
                 mask_type=self.mask_type,
                 madtimes=madtimes,
@@ -463,17 +500,64 @@ class RFISensitivityMask(tasklib.base.ContainerTask):
             extra = stats[-1]["total"] - stats[0]["total"]
             self.log.info(
                 f"{p}: {stats[-1]['total']:.2f} % flagged "
-                f"({extra:.2f} % beyond the static mask and missing data)"
+                f"({extra:.2f} % beyond the static mask, missing data and "
+                "protected bands)"
             )
+            if protect.any():
+                m[protect] = crfi.time_mad_mask(
+                    ratio[protect],
+                    initial[protect],
+                    window=self.protect_window,
+                    mad_window=self.protect_mad_window,
+                    nsigma=self.protect_nsigma,
+                )
+                self.log.info(
+                    f"{p}: {100 * m[protect].mean():.2f} % of the protected "
+                    f"channels flagged ({protect.sum()} channels, time-only test)"
+                )
             local |= m
 
         final = _any_over_ranks(local, sens.comm)
+        if self.protect_broadband_frac is not None:
+            final = self._broadband_in_protected(final, freq)
         self.log.info(f"{100 * final.mean():.2f} % of the samples are masked")
 
         mask = containers.RFIMask(axes_from=sens, attrs_from=sens)
         mask.mask[:] = final
         mask.attrs["mask_type"] = self.mask_type
+        mask.attrs["protect_bands"] = json.dumps(self.protect_bands)
         return mask
+
+    def _broadband_in_protected(self, mask, freq):
+        """Flag the times where most channels next to a protected band are flagged."""
+        mask = mask.copy()
+        protect = _in_bands(freq, self.protect_bands)
+        width = self.protect_broadband_width
+        for lo, hi in self.protect_bands:
+            band = (freq >= lo) & (freq <= hi)
+            near = ((freq >= lo - width) & (freq < lo)) | (
+                (freq > hi) & (freq <= hi + width)
+            )
+            # Channels flagged all night (static mask, persistent RFI) say nothing
+            # about a given time
+            near &= ~protect & ~mask.all(axis=1)
+            if not band.any() or not near.any():
+                continue
+            burst = mask[near].mean(axis=0) > self.protect_broadband_frac
+            self.log.info(
+                f"protected band {lo}-{hi} MHz: {burst.sum()} times flagged from "
+                f"the {near.sum()} channels next to it"
+            )
+            mask[band] |= burst[np.newaxis, :]
+        return mask
+
+
+def _in_bands(freq, bands):
+    """True for the frequencies (MHz) within any of the [lo, hi] bands."""
+    sel = np.zeros(len(freq), dtype=bool)
+    for lo, hi in bands:
+        sel |= (freq >= lo) & (freq <= hi)
+    return sel
 
 
 def _full(dset):

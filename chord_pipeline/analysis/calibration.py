@@ -1306,3 +1306,204 @@ class InterpolateGainOverFrequency(tasklib.base.ContainerTask):
         out.redistribute("freq")
 
         return out
+
+
+# Velocity range (LSR, km/s) of the Galactic HI absorption towards each calibrator,
+# with a margin: Tau A has absorption at about -1 to +11 km/s; Cyg A from the local
+# gas, the Perseus arm and the outer arm, about -90 to +10 km/s; Cas A from the
+# local gas and the Perseus arm, about -50 to +5 km/s.
+HI_ABSORPTION_VLSR = {
+    "TAU_A": (-20.0, 20.0),
+    "CYG_A": (-100.0, 20.0),
+    "CAS_A": (-60.0, 10.0),
+}
+
+# Rest frequency of the HI line in MHz
+HI_REST_FREQ = 1420.405752
+
+# Direction (ICRS, degrees) and speed (km/s) of the standard solar motion with
+# respect to the LSR
+_SOLAR_APEX = (271.0, 30.0)
+_SOLAR_SPEED = 20.0
+
+
+def lsr_correction(ra, dec, time):
+    """Velocity correction from the CHORD site to the LSR towards a direction.
+
+    Parameters
+    ----------
+    ra, dec : float
+        ICRS coordinates in degrees.
+    time : float
+        Unix time.
+
+    Returns
+    -------
+    v_corr : float
+        In km/s: a line at topocentric (radio) velocity ``v_topo`` is at
+        ``v_lsr = v_topo + v_corr``.
+    """
+    import astropy.units as u
+    from astropy.coordinates import EarthLocation, SkyCoord
+    from astropy.time import Time
+    from chord_ephem.observers import chord
+
+    loc = EarthLocation(
+        lat=chord.latitude * u.deg,
+        lon=chord.longitude * u.deg,
+        height=chord.altitude * u.m,
+    )
+    direction = SkyCoord(ra=ra * u.deg, dec=dec * u.deg, frame="icrs")
+    v_bary = direction.radial_velocity_correction(
+        "barycentric", obstime=Time(time, format="unix"), location=loc
+    )
+    apex = SkyCoord(ra=_SOLAR_APEX[0] * u.deg, dec=_SOLAR_APEX[1] * u.deg, frame="icrs")
+    return float(v_bary.to(u.km / u.s).value) + _SOLAR_SPEED * float(
+        np.cos(direction.separation(apex).rad)
+    )
+
+
+def absorption_channels(freq, width, v_lsr_range, v_corr, rest_freq=HI_REST_FREQ):
+    """Channels that overlap a range of LSR velocities of a line.
+
+    Parameters
+    ----------
+    freq, width : np.ndarray[nfreq]
+        Centre and width of the channels in MHz.
+    v_lsr_range : (float, float)
+        LSR velocities in km/s (radio convention).
+    v_corr : float
+        From :func:`lsr_correction`.
+    rest_freq : float
+        Rest frequency of the line in MHz.
+
+    Returns
+    -------
+    sel : np.ndarray[nfreq] of bool
+    """
+    c = scipy.constants.c / 1e3
+    v_lo, v_hi = (v - v_corr for v in v_lsr_range)  # topocentric
+    f_lo, f_hi = rest_freq * (1 - v_hi / c), rest_freq * (1 - v_lo / c)
+    return (freq + 0.5 * width > f_lo) & (freq - 0.5 * width < f_hi)
+
+
+class InterpolateCalibratorAbsorption(InterpolateGainOverFrequency):
+    """Interpolate the gains over the channels where the calibrator is absorbed.
+
+    The Galactic HI in front of the calibrator absorbs part of its flux in a few
+    channels. The eigen-calibration normalises the response to the catalogue flux,
+    so the gains of those channels come out too high by the absorbed fraction (about
+    6 % for Tau A at 1420.3-1420.5 MHz), and the calibrated data too low. This task
+    selects the channels that overlap the absorption, from its velocity range and
+    the LSR correction towards the calibrator at its transit, and replaces their
+    gains with a Gaussian-process interpolation of the other channels
+    (`InterpolateGainOverFrequency`, the same Matern kernel and scale).
+
+    Only those channels are replaced. Every other flagged channel keeps weight
+    zero.
+
+    Attributes
+    ----------
+    source : str, optional
+        The calibrator. Default from the ``source_name`` attribute of the gains.
+    v_lsr_range : [float, float], optional
+        LSR velocity range of the absorption in km/s. Default from
+        ``HI_ABSORPTION_VLSR`` for the source.
+    rest_freq : float
+        Rest frequency of the line in MHz. Default HI.
+    fit_window : float, optional
+        Use only the channels within this many MHz of the absorbed ones in the
+        interpolation. Default None: the whole band, as `InterpolateGainOverFrequency`.
+    interp_scale : float
+        Correlation length of the gain with frequency in MHz. Default 30.0.
+    in_place : bool
+        Save the interpolated gains to the input container.
+    """
+
+    source = config.Property(proptype=str, default=None)
+    v_lsr_range = config.list_type(float, length=2, default=None)
+    rest_freq = config.Property(proptype=float, default=HI_REST_FREQ)
+    fit_window = config.Property(proptype=float, default=None)
+
+    def process(self, gain):
+        """Replace the gains of the absorbed channels.
+
+        Parameters
+        ----------
+        gain : containers.StaticGainData
+            Gains from the calibrator's transit, with the ``source_name`` and
+            ``transit_time`` attributes (`GainFromTransitFit`).
+
+        Returns
+        -------
+        gain : containers.StaticGainData
+            The gains, interpolated in the absorbed channels. The attributes
+            ``absorption_freq`` (MHz), ``absorption_v_lsr_range`` and
+            ``absorption_v_corr`` (km/s) record what was done.
+        """
+        source = self.source or gain.attrs["source_name"]
+        if isinstance(source, bytes):
+            source = source.decode()
+        v_lsr_range = self.v_lsr_range
+        if v_lsr_range is None:
+            if source not in HI_ABSORPTION_VLSR:
+                raise ValueError(
+                    f"No absorption velocity range for {source}: give v_lsr_range."
+                )
+            v_lsr_range = HI_ABSORPTION_VLSR[source]
+
+        src = sources.source_dictionary[source]
+        ttrans = float(gain.attrs["transit_time"])
+        v_corr = lsr_correction(src.ra._degrees, src.dec.degrees, ttrans)
+
+        freq = gain.freq[:]
+        width = gain.index_map["freq"]["width"][:]
+        absorbed = absorption_channels(
+            freq, width, v_lsr_range, v_corr, rest_freq=self.rest_freq
+        )
+        self.log.info(
+            f"{source}: v_corr {v_corr:+.1f} km/s, v_LSR {list(v_lsr_range)} km/s: "
+            f"interpolating {absorbed.sum()} channels {np.round(freq[absorbed], 3)}"
+        )
+
+        gain.redistribute("input")
+        g = gain.gain[:].local_array
+        w = gain.weight[:].local_array
+
+        gout, wout = g.copy(), w.copy()
+        if absorbed.any():
+            near = np.ones(len(freq), dtype=bool)
+            if self.fit_window is not None:
+                fa = freq[absorbed]
+                near = (freq >= fa.min() - self.fit_window) & (
+                    freq <= fa.max() + self.fit_window
+                )
+            train = (w[near] > 0.0) & ~absorbed[near, np.newaxis]
+            ginterp, winterp = cal_utils.interpolate_gain_quiet(
+                freq[near], g[near], w[near], flag=train, length_scale=self.interp_scale
+            )
+            rows = absorbed[near]
+            gout[absorbed] = ginterp[rows]
+            wout[absorbed] = winterp[rows]
+
+        if self.in_place:
+            out = gain
+        else:
+            out = containers.StaticGainData(
+                axes_from=gain,
+                attrs_from=gain,
+                distributed=gain.distributed,
+                comm=gain.comm,
+            )
+            out.add_dataset("weight")
+            out.redistribute("input")
+            gain.redistribute("freq")
+
+        out.gain[:] = gout
+        out.weight[:] = wout
+        out.attrs["absorption_freq"] = freq[absorbed]
+        out.attrs["absorption_v_lsr_range"] = np.array(v_lsr_range, dtype=np.float64)
+        out.attrs["absorption_v_corr"] = v_corr
+
+        out.redistribute("freq")
+        return out

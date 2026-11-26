@@ -357,3 +357,94 @@ def test_optional_parameters_from_config():
     )
     task.read_config({"nsigma_1d": 4, "frac_lost_max": "0.2"})
     assert task.nsigma_1d == 4.0 and task.frac_lost_max == 0.2
+
+
+# Around the HI line: channels 1410.0-1439.1 MHz, the default protected band
+# 1419-1422 MHz is channels 47-61
+HI_FREQ0, HI_NFREQ, HI_NTIME = 1410.0, 150, 400
+HI_LINE = slice(52, 55)  # 1420.16-1420.55 MHz
+SMALL = dict(
+    include_pol=["XX", "YY"], base_size=[9, 31], mad_size=[21, 11], win_f_1d=31
+)
+
+
+def _hi_sky(w, burst=True):
+    """The line raises the radiometer ratio of three channels by 1 % all night,
+    and by up to 3 % more while the Galactic plane crosses (smooth in time); one
+    RFI burst in another protected channel."""
+    t = np.arange(w.shape[-1])
+    sky = 1.01 + 0.03 * np.exp(-0.5 * ((t - 200) / 30.0) ** 2)
+    w[HI_LINE] /= sky
+    if burst:
+        w[50, :, 300:304] /= 3.0
+
+
+def _hi_mask(**params):
+    ts = make_ts(
+        nfreq=HI_NFREQ,
+        ntime=HI_NTIME,
+        freq0=HI_FREQ0,
+        noise=0.02,
+        seed=11,
+        edit_weight=_hi_sky,
+    )
+    tel = CHORDPathfinder.from_config({})
+    task = ComputeSystemSensitivity()
+    task.read_config({})
+    task.setup(tel)
+    sens = task.process(ts)
+    return _run(RFISensitivityMask, sens, mask_type="mad", **SMALL, **params).mask[:]
+
+
+def test_mask_protected_band_keeps_the_line():
+    m = _hi_mask()
+    # The line is kept, the burst is flagged
+    assert m[HI_LINE].mean() < 0.01
+    assert m[50, 300:304].all()
+    other = np.ones(HI_NFREQ, dtype=bool)
+    other[50] = False
+    assert m[other].mean() < 0.01
+
+
+def test_mask_without_protection_flags_the_line():
+    m = _hi_mask(protect_bands=[])
+    assert m[HI_LINE].mean() > 0.9
+
+
+def test_mask_protected_band_broadband_guard():
+    """A time flagged in most channels next to the band is flagged in it, even
+    when the time-only test does not see it."""
+
+    def broadband(w):
+        _hi_sky(w, burst=False)
+        w[:, :, 100:103] /= 1.2
+
+    ts = make_ts(
+        nfreq=HI_NFREQ,
+        ntime=HI_NTIME,
+        freq0=HI_FREQ0,
+        noise=0.02,
+        seed=12,
+        edit_weight=broadband,
+    )
+    tel = CHORDPathfinder.from_config({})
+    task = ComputeSystemSensitivity()
+    task.read_config({})
+    task.setup(tel)
+    sens = task.process(ts)
+    protect = slice(47, 62)
+
+    m = _run(RFISensitivityMask, sens, mask_type="mad", protect_nsigma=1e3, **SMALL)
+    m = m.mask[:]
+    assert m[:47, 100:103].mean() > 0.9
+    assert m[protect, 100:103].all()
+
+    m = _run(
+        RFISensitivityMask,
+        sens,
+        mask_type="mad",
+        protect_nsigma=1e3,
+        protect_broadband_frac=None,
+        **SMALL,
+    ).mask[:]
+    assert not m[protect, 100:103].any()
