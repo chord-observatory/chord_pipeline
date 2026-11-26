@@ -641,3 +641,88 @@ class TransitFitParams(ContainerPrototype):
     def component(self):
         """Get the fit components."""
         return self.index_map["component"]
+
+
+class InputMap(ContainerPrototype):
+    """Description of the correlator inputs of a night, and which of them to use.
+
+    Made by :class:`chord_pipeline.core.dataquery.QueryInputs`. One entry per input,
+    in the order of the data (``index_map/input``).
+
+    Datasets
+    --------
+    feed_positions : (input, xyz)
+        Positions [m] recorded by the X-engine (east, north, up).
+    pol : (input,)
+        ``b"X"`` or ``b"Y"``.
+    input_type : (input,)
+        Input type (``INPUT_TYPE_DISH``, ``INPUT_TYPE_RFI``, ...).
+    rt_flag_frac : (input,)
+        Fraction of the time flagged by the real-time pipeline.
+    rt_bad, offline_bad, offline_good : (input,)
+        Flagged by the real-time pipeline (more than the threshold); listed as bad /
+        as good in the feed mask history.
+    good : (input,)
+        The input is used.
+    reason : (input,)
+        Why an input is not used (empty for the inputs used).
+    """
+
+    _axes = ("input", "xyz")
+
+    _dataset_spec: ClassVar = {
+        "feed_positions": _small_dset(np.float64, ["input", "xyz"])
+        | {"initialise": True},
+        "pol": _small_dset("S1", ["input"]) | {"initialise": True},
+        "input_type": _small_dset(np.int32, ["input"]) | {"initialise": True},
+        "rt_flag_frac": _small_dset(np.float64, ["input"]) | {"initialise": True},
+        "rt_bad": _small_dset(bool, ["input"]) | {"initialise": True},
+        "offline_bad": _small_dset(bool, ["input"]) | {"initialise": True},
+        "offline_good": _small_dset(bool, ["input"]) | {"initialise": True},
+        "good": _small_dset(bool, ["input"]) | {"initialise": True},
+        "reason": _small_dset("S256", ["input"]) | {"initialise": True},
+    }
+
+    def __init__(self, *args, **kwargs):
+        if "xyz" not in kwargs and "axes_from" not in kwargs:
+            kwargs["xyz"] = np.array([b"x", b"y", b"z"])
+        super().__init__(*args, **kwargs)
+
+    def __getattr__(self, name):
+        # Datasets as attributes: inputmap.good, inputmap.pol, ...
+        if name in type(self)._dataset_spec:
+            return self.datasets[name]
+        raise AttributeError(name)
+
+    @property
+    def input(self):
+        """The input index map."""
+        return self.index_map["input"]
+
+    @property
+    def labels(self):
+        """Input labels as strings."""
+        return np.array(
+            [
+                x.decode() if isinstance(x, bytes) else str(x)
+                for x in self.input["correlator_input"]
+            ]
+        )
+
+    def save(self, filename, **kwargs):
+        """Save to a file, from the first rank only (the datasets are not distributed)."""
+        comm = getattr(self, "comm", None)
+        if comm is None or comm.rank == 0:
+            super().save(filename, **kwargs)
+        if comm is not None:
+            comm.Barrier()
+
+    @property
+    def good_labels(self):
+        """Labels of the inputs to use."""
+        return self.labels[np.asarray(self.datasets["good"][:], dtype=bool)]
+
+    @property
+    def bad_labels(self):
+        """Labels of the inputs not to use."""
+        return self.labels[~np.asarray(self.datasets["good"][:], dtype=bool)]
