@@ -3,20 +3,20 @@
 The real-time pipeline flags dead inputs (``input_flags``), but some bad inputs are
 alive: no or weak sky response, a level far from the others, jitter or bursts in the
 autocorrelation. :class:`FlagBadInputs` finds them with the tests of the night
-inspections, run on a few clean channels in several bands:
+inspections, run on two blocks of 16 clean contiguous channels in each of five bands:
 
 ========== =============================================================== ==========
 test       definition                                                      threshold
 ========== =============================================================== ==========
 sky        calibrator coherence |V_ab| / sqrt(V_aa V_bb) at transit minus  < 0.5
            off source, median over co-polar partners on long baselines,
-           relative to the median input
+           relative to the median input (median over the blocks)
 level      autocorrelation off source / median input of the pol            0.4 - 2.5
 level_min  the same, lowest band                                           < 0.2
 jitter     MAD of the sample-to-sample changes of ln(auto / median auto),  z > 15
            robust z-score among the live inputs (median over the bands)
 burst      peak-to-peak of the same after a 31-sample running median,      > 0.15
-           second-worst band
+           worst block of each band, second-worst band
 radiometer measured variance (1 / weight) over V_aa V_bb / N, median over  z > 8
            partners, robust z-score
 ========== =============================================================== ==========
@@ -74,8 +74,11 @@ class FlagBadInputs(tasklib.base.ContainerTask):
         start of the data. Without a transit in the data the sky test is skipped.
     bands : list of [float, float]
         Frequency bands [MHz] of the tests.
-    nchan : int
-        Channels per band (spread over the channels not statically masked).
+    nblock, block_size : int
+        In each band, `nblock` blocks of `block_size` contiguous channels with no
+        statically masked channel (aligned with the 16-channel chunks of the files),
+        at 1/3 and 2/3 of the band by default. The metrics are computed per block;
+        narrow-band bursts of an input stay visible in a contiguous block.
     on_window, off_window : float, [float, float]
         Minutes from the transit: on source ``|dt| <= on_window``, off source
         ``off_window[0] <= |dt| <= off_window[1]``.
@@ -99,7 +102,8 @@ class FlagBadInputs(tasklib.base.ContainerTask):
         proptype=list,
         default=[[400, 470], [620, 700], [850, 950], [1000, 1100], [1300, 1400]],
     )
-    nchan = config.Property(proptype=int, default=32)
+    nblock = config.Property(proptype=int, default=2)
+    block_size = config.Property(proptype=int, default=16)
     on_window = config.Property(proptype=float, default=10.0)
     off_window = config.Property(proptype=list, default=[60.0, 90.0])
     quiet_window = config.Property(proptype=float, default=30.0)
@@ -139,7 +143,7 @@ class FlagBadInputs(tasklib.base.ContainerTask):
         dt = (time - ttr) / 60.0 if ttr is not None else np.full(len(time), np.inf)
 
         freq = np.asarray(ts.freq, dtype=np.float64)
-        sel, band_of = self._channels(freq)
+        sel, group_of, block_band = self._channels(freq)
 
         # Reductions of the selected channels held by this rank
         vis = ts.vis[:]
@@ -151,7 +155,7 @@ class FlagBadInputs(tasklib.base.ContainerTask):
         result = None
         if ts.comm.rank == 0:
             per_chan = dict(kv for part in gathered for kv in part)
-            result = self._metrics(per_chan, band_of, inputmap, ts, dt)
+            result = self._metrics(per_chan, group_of, block_band, inputmap, ts, dt)
         metrics, auto_bad, why = ts.comm.bcast(result, root=0)
 
         return self._update(inputmap, metrics, auto_bad, why, ttr)
@@ -173,22 +177,38 @@ class FlagBadInputs(tasklib.base.ContainerTask):
         return ttr
 
     def _channels(self, freq):
+        """Channels of the blocks, the block of each channel, the band of each block."""
         static = crfi.frequency_mask(freq)
-        sel, band_of = [], []
+        nb = self.block_size
+        sel, group_of, block_band = [], [], []
         for k, (lo, hi) in enumerate(self.bands):
-            ok = np.flatnonzero((freq >= lo) & (freq < hi) & ~static)
-            if len(ok) == 0:
-                continue
-            pick = ok[
-                np.unique(
-                    np.linspace(0, len(ok) - 1, min(self.nchan, len(ok))).astype(int)
-                )
+            starts = [
+                b
+                for b in range(0, len(freq) - nb + 1, nb)
+                if freq[b] >= lo
+                and freq[b + nb - 1] < hi
+                and not static[b : b + nb].any()
             ]
-            sel += list(pick)
-            band_of += [k] * len(pick)
+            if not starts:
+                continue
+            picks = sorted(
+                {
+                    starts[(j + 1) * len(starts) // (self.nblock + 1)]
+                    for j in range(self.nblock)
+                }
+            )
+            for b in picks:
+                sel += list(range(b, b + nb))
+                group_of += [len(block_band)] * nb
+                block_band.append(k)
         if not sel:
-            raise ValueError("No clean channel in the bands of the tests.")
-        return np.array(sel), np.array(band_of)
+            raise ValueError("No clean block of channels in the bands of the tests.")
+        self.log.info(
+            "Bad-input tests on blocks at "
+            + ", ".join(f"{freq[sel[i]]:.1f}" for i in range(0, len(sel), nb))
+            + " MHz"
+        )
+        return np.array(sel), np.array(group_of), np.array(block_band)
 
     def _reduce(self, ts, fl, dt):
         """Per-channel reductions: auto series, coherence on/off source, radiometer."""
@@ -242,7 +262,7 @@ class FlagBadInputs(tasklib.base.ContainerTask):
             auto=A.astype(np.float32), coh_on=coh(on), coh_off=coh(off), rad=rad
         )
 
-    def _metrics(self, per_chan, band_of, inputmap, ts, dt):
+    def _metrics(self, per_chan, group_of, block_band, inputmap, ts, dt):
         labels = inputmap.labels
         n = len(labels)
         pol = np.array(
@@ -258,12 +278,13 @@ class FlagBadInputs(tasklib.base.ContainerTask):
         quiet = np.abs(dt) > self.quiet_window
         has_sky = np.isfinite(dt).any()
 
-        bands = np.unique(band_of)
         per = {k: [] for k in ("level", "stab", "burst", "sky", "rad")}
-        for b in bands:
-            ks = [k for k in np.flatnonzero(band_of == b) if k in per_chan]
+        used_band = []
+        for g in range(len(block_band)):
+            ks = [k for k in np.flatnonzero(group_of == g) if k in per_chan]
             if not ks:
                 continue
+            used_band.append(block_band[g])
             lev_ts = np.nanmedian(np.array([per_chan[k]["auto"] for k in ks]), axis=0)
             coh_on = np.nanmedian(np.array([per_chan[k]["coh_on"] for k in ks]), axis=0)
             coh_off = np.nanmedian(
@@ -343,11 +364,7 @@ class FlagBadInputs(tasklib.base.ContainerTask):
             "level_max": np.nanmax(per["level"], axis=0),
             "stab": np.nanmedian(per["stab"], axis=0),
             "burst": np.nanmax(per["burst"], axis=0),
-            "burst2": (
-                np.sort(np.nan_to_num(per["burst"], nan=0.0), axis=0)[-2]
-                if len(per["burst"]) > 1
-                else np.nan_to_num(per["burst"][0])
-            ),
+            "burst2": self._second_band(per["burst"], np.array(used_band)),
             "rad": np.nanmedian(per["rad"], axis=0),
         }
         live = met["level"] > 0.1
@@ -377,6 +394,15 @@ class FlagBadInputs(tasklib.base.ContainerTask):
             bad[i] = bool(w)
             why.append("; ".join(w))
         return np.column_stack([met[k] for k in METRICS]), bad, why
+
+    @staticmethod
+    def _second_band(burst, band):
+        """Second-largest over the bands of the largest burst of the blocks of a band."""
+        burst = np.nan_to_num(burst, nan=0.0)
+        per_band = np.array([burst[band == b].max(axis=0) for b in np.unique(band)])
+        if len(per_band) == 1:
+            return per_band[0]
+        return np.sort(per_band, axis=0)[-2]
 
     def _update(self, inputmap, metrics, auto_bad, why, ttr):
         out = inputmap.copy()

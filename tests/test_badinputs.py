@@ -14,7 +14,7 @@ NFREQ = 32
 NTIME = 600  # 10 s: 100 min, transit in the middle
 FREQ0 = 400.0
 NSAMP = 1e6
-BANDS = [[400.0, 403.0], [403.0, 406.5]]
+BANDS = [[400.0, 403.1], [403.1, 406.4]]
 
 # The planted bad inputs, and what should be found
 DEAD, WEAK, HOT, JITTER, BURST, RT_FP = "A02X", "A03Y", "A05X", "A07Y", "A09X", "A04X"
@@ -115,7 +115,7 @@ def _run(ts, ttr, **params):
     conf = dict(
         transit_time=float(ttr),
         bands=BANDS,
-        nchan=8,
+        nblock=1,
         off_window=[30.0, 45.0],
         quiet_window=20.0,
     )
@@ -170,7 +170,7 @@ def test_feedmask_good_overrides(night, tmp_path_factory):
         dict(
             transit_time=float(ttr),
             bands=BANDS,
-            nchan=8,
+            nblock=1,
             off_window=[30.0, 45.0],
             quiet_window=20.0,
         )
