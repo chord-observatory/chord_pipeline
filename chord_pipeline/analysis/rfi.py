@@ -35,11 +35,10 @@ class ComputeSystemSensitivity(tasklib.base.ContainerTask):
     """Compute the sensitivity of beamformed visibilities.
 
     A copy of :class:`draco.analysis.sensitivity.ComputeSystemSensitivity`
-    (draco commit dde3c0f) for a dish array. Only two things are changed, marked
-    with "CHORD:" below:
+    for a dish array. Only two things are changed, marked with "CHORD:" below:
 
     - The baselines left out are those within a dish (the autocorrelations and
-      the X-Y products of each dish) instead of those within a cylinder. As for
+      the X-Y products of each dish) instead of those inside a cylinder. As for
       the intracylinder baselines of CHIME, the noise of these baselines is not
       independent, which the radiometer equation assumes. Two feeds are on the
       same dish if they are closer than half the minimum separation of the
