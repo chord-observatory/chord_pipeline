@@ -93,8 +93,10 @@ pipeline:
 ```
 
 The acquisitions are looked for in `data_root`, else in `$CHORD_DATA_ROOT`, else in
-the pathfinder data directory of the cluster; on another machine (e.g. the
-compute site) set `CHORD_DATA_ROOT`.
+the first existing directory of `dataquery.DEFAULT_DATA_ROOTS`:
+`/project/rrg-kmsmith/chord-data/kotekan_vis_files/subset` on Fir, and
+`/mnt/cs00/data/kotekan_vis_files/subset` at the compute site. So nothing needs to be
+set on either machine; use `data_root` or `CHORD_DATA_ROOT` for another location.
 
 Run it with `mpirun -np <N> caput-pipeline run config.yaml`. A full-band,
 48-input timestream needs ~32 GB of memory per hour of data; use

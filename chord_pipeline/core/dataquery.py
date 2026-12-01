@@ -6,7 +6,8 @@ the files and for the correlator inputs; the pathfinder has no database, so:
 - :class:`QueryAcquisitions` finds the X-engine files of one or more acquisitions in
   a data directory, optionally only those around a source transit or within a time
   range. The data directory is not fixed: it is the ``data_root`` parameter, or the
-  ``CHORD_DATA_ROOT`` environment variable, or the known location on the cluster.
+  ``CHORD_DATA_ROOT`` environment variable, or the known location on the cluster
+  or at the compute site.
 - :class:`QueryInputs` describes the inputs of a timestream, from the timestream
   itself: labels, positions and polarisations recorded by the X-engine, the
   fraction of the time each input was flagged by the real-time pipeline, and the
@@ -65,10 +66,15 @@ from .container import INPUT_TYPE_DISH, InputMap
 #: Environment variable with the directory holding the acquisitions
 DATA_ROOT_ENV = "CHORD_DATA_ROOT"
 
-#: Known locations of the pathfinder X-engine data, tried in order when neither
-#: ``data_root`` nor ``CHORD_DATA_ROOT`` is set. On the compute site the files are in
-#: ``/mnt/cs00/data/kotekan_vis_files/subset``: set ``CHORD_DATA_ROOT`` there.
-DEFAULT_DATA_ROOTS = ("/project/rrg-kmsmith/chord-data/kotekan_vis_files/subset",)
+#: Known locations of the X-engine data, tried in order when neither ``data_root``
+#: nor ``CHORD_DATA_ROOT`` is set; the first that exists is used. Each exists on one
+#: machine only, so the right one is found on the cluster and at the compute site.
+DEFAULT_DATA_ROOTS = (
+    # Fir cluster
+    "/project/rrg-kmsmith/chord-data/kotekan_vis_files/subset",
+    # compute site
+    "/mnt/cs00/data/kotekan_vis_files/subset",
+)
 
 _FNAME_RE = re.compile(r"vis_(\d+)_\d{8}T_\d{6}_\d{9}\.h5$")
 
@@ -148,7 +154,8 @@ class QueryAcquisitions(tasklib.base.MPILoggedTask):
         and all matching acquisitions are included.
     data_root : str, optional
         Directory holding the acquisitions, for names that are not full paths.
-        Default ``$CHORD_DATA_ROOT``, else the location on the cluster.
+        Default ``$CHORD_DATA_ROOT``, else the location on the cluster or at the
+        compute site (:data:`DEFAULT_DATA_ROOTS`).
     start_time, end_time : float or str, optional
         Keep only the files with data in this range (UNIX time or ISO string, UTC).
     source : str, optional

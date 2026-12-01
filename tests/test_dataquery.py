@@ -60,6 +60,21 @@ def test_query_no_root(monkeypatch):
         _query(acquisition="acq_20260911_232919_986789057")
 
 
+def test_query_default_roots(acq, tmp_path, monkeypatch):
+    # The first existing default directory is used; the environment variable wins
+    root, files, _ = acq
+    name = os.path.basename(os.path.dirname(files[0]))
+    monkeypatch.delenv(dataquery.DATA_ROOT_ENV, raising=False)
+    monkeypatch.setattr(
+        dataquery, "DEFAULT_DATA_ROOTS", ("/nonexistent/chord", str(root))
+    )
+    assert dataquery.resolve_data_root() == str(root)
+    assert _query(acquisition=name) == files
+    monkeypatch.setenv(dataquery.DATA_ROOT_ENV, str(tmp_path))
+    assert dataquery.resolve_data_root() == str(tmp_path)
+    assert dataquery.resolve_data_root("/given") == "/given"
+
+
 def test_query_time_range(acq):
     root, files, _ = acq
     name = os.path.basename(os.path.dirname(files[0]))
