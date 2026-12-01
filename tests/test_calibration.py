@@ -9,8 +9,6 @@ from chord_pipeline.analysis.calibration import (
     InterpolateCalibratorAbsorption,
     InterpolateGainOverFrequency,
     PerformEigenDecomp,
-    absorption_channels,
-    lsr_correction,
 )
 from chord_pipeline.core.container import CHORDTimeStream, TimeEigenDecomp
 from chord_pipeline.core.telescope import CHORDPathfinder
@@ -231,16 +229,6 @@ def _hi_band_gain(absorb=1.06, seed=2):
     return gain, truth, hi, flagged
 
 
-def test_lsr_correction_and_absorbed_channels():
-    # Tau A on 11-06: +7.0 km/s; v_LSR -20..+20 km/s covers 1420.312 and 1420.508
-    v = lsr_correction(83.63321, 22.01446, TAU_A_TRANSIT_1106)
-    assert abs(v - 7.0) < 0.3
-    freq = 300.0 + 0.1953125 * np.arange(6145)
-    width = np.full(freq.shape, 0.1953125)
-    sel = absorption_channels(freq, width, (-20.0, 20.0), v)
-    np.testing.assert_allclose(freq[sel], [1420.3125, 1420.5078125])
-
-
 def test_interpolate_calibrator_absorption():
     gain, truth, hi, flagged = _hi_band_gain()
     task = InterpolateCalibratorAbsorption()
@@ -249,6 +237,9 @@ def test_interpolate_calibrator_absorption():
 
     g, w = _full(out.gain), _full(out.weight)
     np.testing.assert_allclose(out.attrs["absorption_freq"], [1420.3125, 1420.5078125])
+    # Tau A on 11-06: LSR correction +7.0 km/s, v_LSR -20..+20 km/s from chord_util
+    assert abs(out.attrs["absorption_v_corr"] - 7.0) < 0.1
+    np.testing.assert_allclose(out.attrs["absorption_v_lsr_range"], [-20.0, 20.0])
     # The absorbed channels are corrected, in every input
     np.testing.assert_allclose(np.abs(g[hi] / truth[hi]), 1.0, atol=0.005)
     assert (w[hi] > 0).all()
@@ -272,5 +263,15 @@ def test_interpolate_calibrator_absorption_unknown_source():
     gain.attrs["source_name"] = "VIR_A"
     task = InterpolateCalibratorAbsorption()
     task.read_config({})
-    with pytest.raises(ValueError, match="v_lsr_range"):
+    with pytest.raises(ValueError, match="Give v_lsr_range"):
         task.process(gain)
+
+
+def test_interpolate_calibrator_absorption_explicit_range():
+    # A range given in the config replaces the table; a narrow one at the velocity of
+    # the gas in 1420.508 MHz selects only that channel
+    gain, truth, hi, _ = _hi_band_gain()
+    task = InterpolateCalibratorAbsorption()
+    task.read_config({"v_lsr_range": [-5.0, 0.0]})
+    out = task.process(gain)
+    np.testing.assert_allclose(out.attrs["absorption_freq"], [1420.5078125])
