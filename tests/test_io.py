@@ -56,7 +56,9 @@ def test_query_by_name(acq):
     assert _query(acquisition=name, data_root=str(root)) == files
     assert _query(acquisition=os.path.dirname(files[0])) == files
     assert _query(acquisition="acq_2026*", data_root=str(root)) == files
-    assert _query(acquisition=name, data_root=str(root), file_range=[1, 3]) == files[1:3]
+    assert (
+        _query(acquisition=name, data_root=str(root), file_range=[1, 3]) == files[1:3]
+    )
     with pytest.raises(RuntimeError):
         _query(acquisition="acq_missing", data_root=str(root))
 
@@ -105,7 +107,9 @@ def test_freq_selection(acq, serial, params, index):
 
 def test_freq_physical(acq, serial):
     _, files, _ = acq
-    (ts,) = _load(files, freq_physical=[float(serial.freq[7]) + 0.01, float(serial.freq[2])])
+    (ts,) = _load(
+        files, freq_physical=[float(serial.freq[7]) + 0.01, float(serial.freq[2])]
+    )
     np.testing.assert_array_equal(ts.freq, serial.freq[[2, 7]])
 
 

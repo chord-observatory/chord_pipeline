@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import posixpath
-from typing import ClassVar, Iterable, Mapping
+from typing import ClassVar
 
 import h5py
 import numpy as np

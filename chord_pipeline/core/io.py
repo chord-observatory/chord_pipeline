@@ -84,7 +84,9 @@ class QueryAcquisitionFiles(tasklib.base.MPILoggedTask):
             acq = self.acquisition
             if not os.path.isabs(acq):
                 acq = os.path.join(self.data_root, acq)
-            files = [f for d in sorted(glob.glob(acq)) for f in glob.glob(f"{d}/vis_*.h5")]
+            files = [
+                f for d in sorted(glob.glob(acq)) for f in glob.glob(f"{d}/vis_*.h5")
+            ]
             files = sorted(files, key=_abs_file_idx)
             if self.file_range is not None:
                 files = files[slice(*self.file_range)]
@@ -255,7 +257,9 @@ class LoadCorrDataFiles(tasklib.base.ContainerTask):
     def _freq_sel(self, freq):
         """The frequency selection, following ch_pipeline's priorities."""
         if self.freq_physical:
-            return sorted({int(np.argmin(np.abs(freq - f))) for f in self.freq_physical})
+            return sorted(
+                {int(np.argmin(np.abs(freq - f))) for f in self.freq_physical}
+            )
         if self.channel_range and (len(self.channel_range) <= 3):
             return slice(*self.channel_range)
         if self.channel_index:
@@ -267,7 +271,9 @@ class LoadCorrDataFiles(tasklib.base.ContainerTask):
         if self.input_type == "all":
             return None
         wanted = (
-            andata.INPUT_TYPE_DISH if self.input_type == "dish" else andata.INPUT_TYPE_RFI
+            andata.INPUT_TYPE_DISH
+            if self.input_type == "dish"
+            else andata.INPUT_TYPE_RFI
         )
         return np.flatnonzero(input_type == wanted)
 
@@ -292,4 +298,6 @@ class LoadCorrDataFiles(tasklib.base.ContainerTask):
                 if d not in andata.PLACEHOLDER_DATASETS
             ]
         exclude = set(self.exclude_datasets)
-        return [d for d in dsets if d not in exclude and d.split("/")[-1] not in exclude]
+        return [
+            d for d in dsets if d not in exclude and d.split("/")[-1] not in exclude
+        ]

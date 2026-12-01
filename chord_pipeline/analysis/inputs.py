@@ -104,7 +104,9 @@ class SelectInputs(tasklib.base.ContainerTask):
         new_stack["prod"] = np.arange(len(psel))
         new_stack["conjugate"] = 0
 
-        reverse_stack = np.empty(len(psel), dtype=[("stack", "<u4"), ("conjugate", "u1")])
+        reverse_stack = np.empty(
+            len(psel), dtype=[("stack", "<u4"), ("conjugate", "u1")]
+        )
         reverse_stack["stack"] = np.arange(len(psel))
         reverse_stack["conjugate"] = 0
 
@@ -135,7 +137,8 @@ class SelectInputs(tasklib.base.ContainerTask):
         for name in _walk_datasets(data._data):
             dset = data[name]
             axes = [
-                a.decode() if isinstance(a, bytes) else str(a) for a in dset.attrs["axis"]
+                a.decode() if isinstance(a, bytes) else str(a)
+                for a in dset.attrs["axis"]
             ]
             sel = tuple(axis_sel.get(ax, slice(None)) for ax in axes)
 

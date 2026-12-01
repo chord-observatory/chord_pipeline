@@ -6,6 +6,7 @@ from draco.core import containers
 
 from chord_pipeline.analysis.calibration import (
     FlagAmplitude,
+    InterpolateCalibratorAbsorption,
     InterpolateGainOverFrequency,
     PerformEigenDecomp,
 )
@@ -185,3 +186,92 @@ def test_interpolate_gain_over_frequency(tel):
     np.testing.assert_array_equal(g[:30], gfull[:30].astype(np.complex64))
     np.testing.assert_allclose(g[30:33], gfull[30:33], atol=0.05)
     assert (w[30:33] > 0).all()
+
+
+# Tau A transit of 2026-11-06 (from the gains of acq_20261106_022138_583192542)
+TAU_A_TRANSIT_1106 = 1793961119.885664
+
+
+def _hi_band_gain(absorb=1.06, seed=2):
+    """Smooth gains on the CHORD channels 1405.9-1435.0 MHz, the absorbed channels
+    of Tau A (1420.312 and 1420.508 MHz on 11-06) too high by `absorb`, and one
+    channel flagged (weight 0)."""
+    labels = _labels()
+    ninput = len(labels)
+    inp = np.zeros(ninput, dtype=[("chan_id", "<u2"), ("correlator_input", "U16")])
+    inp["chan_id"] = [d + 64 * p for p in range(2) for d in range(NDISH)]
+    inp["correlator_input"] = labels
+    chan = np.arange(5590, 5740 + 1 + 9)
+    freq = np.zeros(len(chan), dtype=[("centre", "<f8"), ("width", "<f8")])
+    freq["width"] = 0.1953125
+    freq["centre"] = 300.0 + 0.1953125 * chan
+    gain = containers.StaticGainData(freq=freq, input=inp)
+    gain.add_dataset("weight")
+    gain.attrs["source_name"] = "TAU_A"
+    gain.attrs["transit_time"] = TAU_A_TRANSIT_1106
+
+    rng = np.random.default_rng(seed)
+    f = freq["centre"]
+    amp = rng.uniform(0.8, 1.2, ninput)
+    slope = rng.uniform(-0.1, 0.1, ninput)
+    truth = (amp * (1.0 + slope * (f[:, None] - 1420.0) / 20.0)) * np.exp(
+        1j * (f[:, None] / 40.0 + rng.uniform(0, 2 * np.pi, ninput))
+    )
+    measured = truth.copy()
+    hi = np.isin(np.round(f, 3), [1420.312, 1420.508])
+    measured[hi] *= absorb
+    weight = np.full(truth.shape, 1e6)
+    flagged = np.argmin(np.abs(f - 1410.0))
+    weight[flagged] = 0.0
+    weight[hi, 3] = 0.0  # also flagged in one input (e.g. by FlagAmplitude)
+    _set(gain.gain, measured.astype(np.complex64))
+    _set(gain.weight, weight.astype(np.float32))
+    return gain, truth, hi, flagged
+
+
+def test_interpolate_calibrator_absorption():
+    gain, truth, hi, flagged = _hi_band_gain()
+    task = InterpolateCalibratorAbsorption()
+    task.read_config({})
+    out = task.process(gain)
+
+    g, w = _full(out.gain), _full(out.weight)
+    np.testing.assert_allclose(out.attrs["absorption_freq"], [1420.3125, 1420.5078125])
+    # Tau A on 11-06: LSR correction +7.0 km/s, v_LSR -20..+20 km/s from chord_util
+    assert abs(out.attrs["absorption_v_corr"] - 7.0) < 0.1
+    np.testing.assert_allclose(out.attrs["absorption_v_lsr_range"], [-20.0, 20.0])
+    # The absorbed channels are corrected, in every input
+    np.testing.assert_allclose(np.abs(g[hi] / truth[hi]), 1.0, atol=0.005)
+    assert (w[hi] > 0).all()
+    # The other flagged channel stays flagged, the rest is unchanged
+    assert (w[flagged] == 0).all()
+    keep = ~hi
+    keep[flagged] = False
+    np.testing.assert_array_equal(g[keep], _full(gain.gain)[keep])
+
+
+def test_interpolate_calibrator_absorption_fit_window():
+    gain, truth, hi, _ = _hi_band_gain()
+    task = InterpolateCalibratorAbsorption()
+    task.read_config({"fit_window": 5.0, "source": "TAU_A"})
+    g = _full(task.process(gain).gain)
+    np.testing.assert_allclose(np.abs(g[hi] / truth[hi]), 1.0, atol=0.005)
+
+
+def test_interpolate_calibrator_absorption_unknown_source():
+    gain, *_ = _hi_band_gain()
+    gain.attrs["source_name"] = "VIR_A"
+    task = InterpolateCalibratorAbsorption()
+    task.read_config({})
+    with pytest.raises(ValueError, match="Give v_lsr_range"):
+        task.process(gain)
+
+
+def test_interpolate_calibrator_absorption_explicit_range():
+    # A range given in the config replaces the table; a narrow one at the velocity of
+    # the gas in 1420.508 MHz selects only that channel
+    gain, truth, hi, _ = _hi_band_gain()
+    task = InterpolateCalibratorAbsorption()
+    task.read_config({"v_lsr_range": [-5.0, 0.0]})
+    out = task.process(gain)
+    np.testing.assert_allclose(out.attrs["absorption_freq"], [1420.5078125])

@@ -86,12 +86,23 @@ def _remap_from_config(fh):
 @pytest.fixture(scope="module")
 def reference():
     """An independent read of the raw files, with the gains divided out."""
-    vis, weight, frac_lost, frames_added, eflags, t_ns, gains = [], [], [], [], [], [], []
+    vis, weight, frac_lost, frames_added, eflags, t_ns, gains = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
     for fname in FILES:
         with h5py.File(fname, "r") as fh:
             filled = fh["time_center_t_inst_ns"][:] != 0
             prod = fh["index_map/prod"][:]
-            labels = [x.decode() if isinstance(x, bytes) else x for x in fh["index_map/label"][:]]
+            labels = [
+                x.decode() if isinstance(x, bytes) else x
+                for x in fh["index_map/label"][:]
+            ]
             input_type = fh["index_map/type"][:]
             input_list = fh.attrs["input_list"][:]
             remap = _remap_from_config(fh)
@@ -175,8 +186,12 @@ def test_matches_raw_files(data, reference):
 
 def test_flags_and_times(data, reference):
     np.testing.assert_array_equal(data.frac_lost[:], reference["frac_lost"])
-    np.testing.assert_array_equal(data.flags["element_flags"][:], reference["element_flags"])
-    np.testing.assert_array_equal(data.input_flags[:], (reference["element_flags"] > 0).any(axis=0))
+    np.testing.assert_array_equal(
+        data.flags["element_flags"][:], reference["element_flags"]
+    )
+    np.testing.assert_array_equal(
+        data.input_flags[:], (reference["element_flags"] > 0).any(axis=0)
+    )
     np.testing.assert_allclose(data.time, reference["time"], rtol=0, atol=1e-6)
     assert np.all(np.diff(data.time) > 0)
 
@@ -203,7 +218,9 @@ def test_saturated_gains_on_dead_inputs(reference):
     A4, A3, A1 (both polarisations) and RFIA4p1, which show no correlated signal.
     """
     g = np.median(np.abs(reference["gains"][0]), axis=0)
-    saturated = {lbl for lbl, gi in zip(reference["labels"], g) if gi > 20 * np.median(g)}
+    saturated = {
+        lbl for lbl, gi in zip(reference["labels"], g) if gi > 20 * np.median(g)
+    }
     assert saturated == {"A4p1", "A3p1", "A1p1", "A4p2", "A3p2", "RFIA4p1"}
 
 
