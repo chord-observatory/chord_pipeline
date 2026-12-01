@@ -152,9 +152,11 @@ class ComputeSystemSensitivity(tasklib.base.ContainerTask):
         # CHORD: the full (EW, NS) position, where draco uses the EW position only
         position = np.array(
             [
-                self.telescope.feedpositions[ti, :2]
-                if ti is not None
-                else (np.nan, np.nan)
+                (
+                    self.telescope.feedpositions[ti, :2]
+                    if ti is not None
+                    else (np.nan, np.nan)
+                )
                 for ti in tel_index
             ],
             dtype=np.float64,
