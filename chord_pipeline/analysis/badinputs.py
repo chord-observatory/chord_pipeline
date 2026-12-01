@@ -356,9 +356,9 @@ class FlagBadInputs(tasklib.base.ContainerTask):
 
         per = {k: np.array(v) for k, v in per.items()}
         met = {
-            "sky_rel": np.nanmedian(per["sky"], axis=0)
-            if has_sky
-            else np.full(n, np.nan),
+            "sky_rel": (
+                np.nanmedian(per["sky"], axis=0) if has_sky else np.full(n, np.nan)
+            ),
             "level": np.nanmedian(per["level"], axis=0),
             "level_min": np.nanmin(per["level"], axis=0),
             "level_max": np.nanmax(per["level"], axis=0),

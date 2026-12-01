@@ -105,7 +105,9 @@ class SelectInputs(tasklib.base.ContainerTask):
         keep &= ~np.isin(labels, self.exclude_labels)
         if inputmap is not None:
             if not np.array_equal(inputmap.labels, labels):
-                raise ValueError("The input map is not that of these data (inputs differ).")
+                raise ValueError(
+                    "The input map is not that of these data (inputs differ)."
+                )
             keep &= np.asarray(inputmap.good[:], dtype=bool)
 
         isel = np.flatnonzero(keep)
