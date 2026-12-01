@@ -181,10 +181,10 @@ class _InputLayout:
         self.polarisation = polarisation
 
 
-#: Channels of the pathfinder X-engine data: 300 MHz + 0.1953125 MHz x i, i = 0 ... 6144
-PATHFINDER_FREQ_START = 300.0
-PATHFINDER_CHANNEL_WIDTH = 1600.0 / 8192
-PATHFINDER_NUM_FREQ = 6145
+#: Channels of the X-engine data: 300 MHz + 0.1953125 MHz x i, i = 0 ... 6144
+XENGINE_FREQ_START = 300.0
+XENGINE_CHANNEL_WIDTH = 1600.0 / 8192
+XENGINE_NUM_FREQ = 6145
 
 
 class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
@@ -214,12 +214,12 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         Declination [deg] of the pointing. Sets ``elevation_pointing_offset``.
     """
 
-    freq_start = config.Property(proptype=float, default=PATHFINDER_FREQ_START)
+    freq_start = config.Property(proptype=float, default=XENGINE_FREQ_START)
     freq_end = config.Property(
         proptype=float,
-        default=PATHFINDER_FREQ_START + PATHFINDER_NUM_FREQ * PATHFINDER_CHANNEL_WIDTH,
+        default=XENGINE_FREQ_START + XENGINE_NUM_FREQ * XENGINE_CHANNEL_WIDTH,
     )
-    num_freq = config.Property(proptype=int, default=PATHFINDER_NUM_FREQ)
+    num_freq = config.Property(proptype=int, default=XENGINE_NUM_FREQ)
     channel_range = config.Property(proptype=list, default=None)
 
     layout_file = config.Property(proptype=str, default=None)
