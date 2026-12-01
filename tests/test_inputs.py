@@ -51,7 +51,9 @@ def test_select_rfi_and_exclude_labels(ts):
     sub_labels = some.labels.tolist()
     pmap = [index[(sub_labels[a], sub_labels[b])] for a, b in some.prod]
     np.testing.assert_array_equal(some.vis[:], ts.vis[:][:, pmap])
-    np.testing.assert_array_equal(some.reverse_map["stack"]["stack"], np.arange(len(pmap)))
+    np.testing.assert_array_equal(
+        some.reverse_map["stack"]["stack"], np.arange(len(pmap))
+    )
 
 
 def test_unchanged_datasets(ts):

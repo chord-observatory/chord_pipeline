@@ -64,7 +64,9 @@ def test_save_load_roundtrip(ts, mpi_tmp_path):
         if name == "config_json":
             assert len(back[name]) == len(ts[name])
             continue
-        np.testing.assert_array_equal(_gather(back[name]), _gather(ts[name]), err_msg=name)
+        np.testing.assert_array_equal(
+            _gather(back[name]), _gather(ts[name]), err_msg=name
+        )
     for name, imap in ts.index_map.items():
         assert back.index_map[name].tolist() == imap.tolist(), name
 
@@ -106,8 +108,12 @@ def test_draco_select_freq(ts):
 
     assert type(sub) is CHORDTimeStream
     np.testing.assert_array_equal(_gather(sub.vis), _gather(ts.vis)[2:9])
-    np.testing.assert_array_equal(_gather(sub["flags/frac_lost"]), _gather(ts["flags/frac_lost"])[2:9])
-    np.testing.assert_array_equal(_gather(sub["digital_gain"]), _gather(ts["digital_gain"])[2:9])
+    np.testing.assert_array_equal(
+        _gather(sub["flags/frac_lost"]), _gather(ts["flags/frac_lost"])[2:9]
+    )
+    np.testing.assert_array_equal(
+        _gather(sub["digital_gain"]), _gather(ts["digital_gain"])[2:9]
+    )
     np.testing.assert_array_equal(sub["input_info/type"][:], ts["input_info/type"][:])
     assert "config_json" in sub
 
