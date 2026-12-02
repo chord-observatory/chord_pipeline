@@ -3,6 +3,7 @@
 These work under MPI too, e.g. ``mpirun -np 3 python -m pytest tests``.
 """
 
+import datetime
 import os
 
 import numpy as np
@@ -97,18 +98,124 @@ def test_query_source_window(acq, monkeypatch):
     monkeypatch.setattr(dataquery, "source_transit", lambda source, after: transit)
     # A window that covers only the first file
     width_h = 0.5 * (spans[0][1] - spans[0][0]) / 3600 + 1e-6
+    monkeypatch.setattr(dataquery, "source_transits", lambda source, t0, t1: [transit])
     assert (
         _query(
             acquisition=name, data_root=str(root), source="TAU_A", source_window=width_h
         )
         == files[:1]
     )
+    # The synthetic acquisition is a few minutes long: allow any coverage
     assert (
         _query(
-            acquisition=name, data_root=str(root), source="TAU_A", source_window=24.0
+            acquisition=name,
+            data_root=str(root),
+            source="TAU_A",
+            source_window=24.0,
+            min_window=0.0,
         )
         == files
     )
+
+
+# Nights: two synthetic acquisitions, the first spanning two transits
+# ----------------------------------------------------------------------
+
+_BASE = 1795996800.0  # 2026-11-30 00:00 UTC
+_TRANSITS = [_BASE + 6 * 3600.0, _BASE + 30 * 3600.0, _BASE + 54 * 3600.0]
+
+
+@pytest.fixture
+def nights(tmp_path_factory, monkeypatch):
+    """Acquisition A: 3 files of 12 h from 11-30 00:00 (transits 11-30 06:00 and
+    12-01 06:00); B: 3 files of 1 h from 12-01 12:00 (no transit). The transit of
+    12-02 06:00 is in no acquisition."""
+    from xengine_testdata import make_xengine_files
+
+    out = None
+    if mpitools.rank0:
+        root = tmp_path_factory.mktemp("nights")
+        fa, _ = make_xengine_files(root, acquisition="acq_20261130_000000_000000000")
+        fb, _ = make_xengine_files(root, acquisition="acq_20261201_120000_000000000")
+        out = (str(root), fa, fb)
+    root, fa, fb = mpitools.bcast(out, root=0)
+    mpitools.barrier()
+
+    spans = {
+        f: (_BASE + i * 43200.0, _BASE + (i + 1) * 43200.0 - 10)
+        for i, f in enumerate(fa)
+    }
+    spans.update(
+        {
+            f: (_BASE + 36 * 3600.0 + i * 3600.0, _BASE + 37 * 3600.0 + i * 3600.0 - 10)
+            for i, f in enumerate(fb)
+        }
+    )
+    monkeypatch.setattr(dataquery, "file_time_range", lambda f: spans[f])
+    monkeypatch.setattr(
+        dataquery,
+        "source_transit",
+        lambda source, after: next(t for t in _TRANSITS if t >= after),
+    )
+    monkeypatch.setattr(
+        dataquery,
+        "source_transits",
+        lambda source, t0, t1: [t for t in _TRANSITS if t0 <= t <= t1],
+    )
+    return root, fa, fb
+
+
+def test_find_transit_nights(nights):
+    root, fa, _ = nights
+    first = dataquery.find_transit("TAU_A", night="2026-11-30", data_root=root)
+    assert first["acquisition"] == "acq_20261130_000000_000000000"
+    assert first["transit"] == _TRANSITS[0]
+    assert first["files"] == fa[:1]
+    assert first["transits"] == _TRANSITS[:2]
+    assert first["before"] == pytest.approx(3.55) and first["after"] == pytest.approx(
+        3.55
+    )
+
+    # The second night of the same acquisition, given as a date
+
+    second = dataquery.find_transit(
+        "TAU_A", night=datetime.date(2026, 12, 1), data_root=root
+    )
+    assert second["acquisition"] == first["acquisition"]
+    assert second["transit"] == _TRANSITS[1]
+    assert second["files"] == fa[2:]
+
+    # Without a night: the first transit of the data
+    assert dataquery.find_transit("TAU_A", "acq_*", data_root=root)["files"] == fa[:1]
+
+    with pytest.raises(RuntimeError, match="No acquisition holds"):
+        dataquery.find_transit("TAU_A", night="2026-12-02", data_root=root)
+
+
+def test_query_night(nights):
+    root, fa, _ = nights
+    assert _query(night="2026-12-01", source="TAU_A", data_root=root) == fa[2:]
+    # A window longer than the data before the transit is cut at the start of the
+    # acquisition; it must still cover `min_window`
+    assert (
+        _query(night="2026-11-30", source="TAU_A", source_window=10.0, data_root=root)
+        == fa[:2]
+    )
+    with pytest.raises(RuntimeError, match="Less than 6.5 h"):
+        _query(
+            night="2026-11-30",
+            source="TAU_A",
+            source_window=10.0,
+            min_window=6.5,
+            data_root=root,
+        )
+    with pytest.raises(ValueError, match="needs `source`"):
+        _query(night="2026-11-30", data_root=root)
+    with pytest.raises(ValueError, match="Give `acquisition`"):
+        _query(source="TAU_A", data_root=root)
+    # An unquoted YAML date would break saving the config in the output history
+    with pytest.raises(ValueError, match="Quote `night`"):
+        _query(night=datetime.date(2026, 11, 30), source="TAU_A", data_root=root)
 
 
 # QueryInputs
