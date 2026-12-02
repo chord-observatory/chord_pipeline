@@ -1282,9 +1282,7 @@ class InterpolateGainOverFrequency(tasklib.base.ContainerTask):
         flag = w > 0.0
 
         # Interpolate the gain at non-flagged frequencies to the flagged frequencies
-        ginterp, winterp = cal_utils.interpolate_gain_quiet(
-            gain.freq[:], g, w, flag=flag, length_scale=self.interp_scale
-        )
+        ginterp, winterp = self._interpolate(gain.freq[:], g, w, flag)
 
         if self.in_place:
             out = gain
@@ -1307,6 +1305,11 @@ class InterpolateGainOverFrequency(tasklib.base.ContainerTask):
         out.redistribute("freq")
 
         return out
+
+    def _interpolate(self, freq, gain, weight, flag):
+        return cal_utils.interpolate_gain_quiet(
+            freq, gain, weight, flag=flag, length_scale=self.interp_scale
+        )
 
 
 class InterpolateCalibratorAbsorption(InterpolateGainOverFrequency):
@@ -1431,3 +1434,54 @@ class InterpolateCalibratorAbsorption(InterpolateGainOverFrequency):
 
         out.redistribute("freq")
         return out
+
+
+class InterpolateGainFullBand(InterpolateGainOverFrequency):
+    """Replace gain at flagged frequencies with interpolated values, over the full band.
+
+    Same as :class:`InterpolateGainOverFrequency`, but uses
+    :func:`chord_util.cal_utils.interpolate_gain_full`, which interpolates ``ln g``
+    (log amplitude and phase, the phase followed across gaps with the input's delay)
+    instead of the real and imaginary parts:
+
+    - gaps narrower than `wide_gap`: Gaussian-process regression (Matern 3/2 of length
+      `interp_scale`, the measured channel-to-channel noise, a linear mean) from the
+      valid channels within `window` MHz of the gap;
+    - wider gaps (in practice the bands the RFI mask flags all night): linear
+      interpolation of ``ln g`` between the edges of the gap.
+
+    The gain then stays at the level of the edges across wide gaps (GNSS, TV and LTE
+    bands), where :class:`InterpolateGainOverFrequency` sags towards zero. As there,
+    the weight of an interpolated gain is the inverse of the variance the Gaussian
+    process predicts, and gains and weights at non-flagged frequencies do not change.
+
+    Attributes
+    ----------
+    interp_scale : float
+        Correlation length of the gain with frequency in MHz. Default 30.0.
+    in_place: bool
+        Save the interpolated gains to the input container.
+    wide_gap : float
+        Gaps at least this wide (MHz) are interpolated linearly. Default 30.0.
+    window : float
+        The Gaussian process uses the valid channels within max(window, 2 x gap width)
+        MHz of a gap. Default 150.0.
+    min_valid : int
+        Inputs with fewer valid channels are left unchanged. Default 50.
+    """
+
+    wide_gap = config.Property(proptype=float, default=30.0)
+    window = config.Property(proptype=float, default=150.0)
+    min_valid = config.Property(proptype=int, default=50)
+
+    def _interpolate(self, freq, gain, weight, flag):
+        return cal_utils.interpolate_gain_full(
+            freq,
+            gain,
+            weight,
+            flag=flag,
+            length_scale=self.interp_scale,
+            wide_gap=self.wide_gap,
+            window=self.window,
+            min_valid=self.min_valid,
+        )
