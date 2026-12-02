@@ -3,6 +3,7 @@
 These work under MPI too, e.g. ``mpirun -np 3 python -m pytest tests``.
 """
 
+import datetime
 import os
 
 import numpy as np
@@ -175,8 +176,7 @@ def test_find_transit_nights(nights):
         3.55
     )
 
-    # The second night of the same acquisition; a date object as YAML gives it
-    import datetime
+    # The second night of the same acquisition, given as a date
 
     second = dataquery.find_transit(
         "TAU_A", night=datetime.date(2026, 12, 1), data_root=root
@@ -213,6 +213,9 @@ def test_query_night(nights):
         _query(night="2026-11-30", data_root=root)
     with pytest.raises(ValueError, match="Give `acquisition`"):
         _query(source="TAU_A", data_root=root)
+    # An unquoted YAML date would break saving the config in the output history
+    with pytest.raises(ValueError, match="Quote `night`"):
+        _query(night=datetime.date(2026, 11, 30), source="TAU_A", data_root=root)
 
 
 # QueryInputs

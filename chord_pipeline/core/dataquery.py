@@ -24,7 +24,7 @@ A typical start of a calibration configuration:
     - type: chord_pipeline.core.dataquery.QueryAcquisitions
       out: files
       params:
-        night: 2026-11-06            # UTC date of the transit; all acquisitions searched
+        night: '2026-11-06'          # UTC date of the transit; all acquisitions searched
         source: TAU_A
         source_window: 3.55          # hours on each side of the transit
 
@@ -378,6 +378,12 @@ class QueryAcquisitions(tasklib.base.MPILoggedTask):
         return files
 
     def _find(self):
+        for name in ("night", "start_time", "end_time"):
+            if isinstance(getattr(self, name), datetime.date):
+                raise ValueError(
+                    f"Quote `{name}` in the config (e.g. {name}: '2026-11-06'): an "
+                    "unquoted YAML date can't be saved in the history of the outputs."
+                )
         if self.night is not None and self.source is None:
             raise ValueError("`night` needs `source` (the calibrator).")
         acquisition = self.acquisition
