@@ -214,9 +214,13 @@ class CHORDTimeStream(TimeStream, RawContainer):
       (1.0 good, 0.0 bad).
 
     Timing (``time`` axis, copied from the files): ``bin_*``,
-    ``time_center_*``, ``fpga_start_tick``, ``frame_length_fpga_ticks``,
-    ``rfi_frame_excision_*`` and ``file_index`` (the entry of
-    ``index_map/file`` each sample came from).
+    ``time_center_*``, ``fpga_start_tick``, ``frame_length_fpga_ticks`` and
+    ``file_index`` (the entry of ``index_map/file`` each sample came from).
+
+    RFI frame excision settings: ``rfi_frame_excision_enabled``,
+    ``rfi_frame_excision_num`` (freq, time), ``rfi_frame_excision_threshold``,
+    ``rfi_frame_excision_fraction`` (freq, time, threshold). The files before
+    acq_20261106_225704 have them per time; they are copied to every frequency.
 
     Per input (under ``input_info/``): ``label``, ``type`` (-1 fake, 0 dish,
     1 RFI monitor), ``pol``, ``dish_idx``, ``grid_x_idx``, ``grid_y_idx``,
@@ -303,13 +307,20 @@ class CHORDTimeStream(TimeStream, RawContainer):
                 ("time_center_ut1_ns", np.int64),
                 ("fpga_start_tick", np.uint64),
                 ("frame_length_fpga_ticks", np.uint64),
-                ("rfi_frame_excision_enabled", bool),
-                ("rfi_frame_excision_num", np.int32),
                 ("file_index", np.int32),
             ]
         },
-        "rfi_frame_excision_threshold": _small_dset(np.float32, ["time", "threshold"]),
-        "rfi_frame_excision_fraction": _small_dset(np.float32, ["time", "threshold"]),
+        # Settings of the RFI frame excision (per time in the files before
+        # acq_20261106_225704, copied to every frequency)
+        "rfi_frame_excision_enabled": _freq_time_flag(bool),
+        "rfi_frame_excision_num": _freq_time_flag(np.int32),
+        **{
+            name: {
+                **_freq_time_flag(np.float32),
+                "axes": ["freq", "time", "threshold"],
+            }
+            for name in ["rfi_frame_excision_threshold", "rfi_frame_excision_fraction"]
+        },
         # Per-input description
         **{
             f"input_info/{name}": _small_dset(dtype, ["input"])
