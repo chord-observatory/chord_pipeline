@@ -3,9 +3,9 @@
 The CHORD analogue of ``ch_pipeline.core.dataquery``. CHIME queries a database for
 the files and for the correlator inputs; the pathfinder has no database, so:
 
-- :class:`QueryAcquisitions` finds the X-engine files of one or more acquisitions in
-  a data directory, optionally only those around a source transit or within a time
-  range. The data directory is not fixed: it is the ``data_root`` parameter, or the
+- :class:`QueryAcquisitions` finds the X-engine files of a night (a transit of the
+  calibrator, in whichever acquisition holds it) or of one or more acquisitions,
+  optionally only those around a source transit or within a time range. The data directory is not fixed: it is the ``data_root`` parameter, or the
   ``CHORD_DATA_ROOT`` environment variable, or the known location on the cluster
   or at the compute site.
 - :class:`QueryInputs` describes the inputs of a timestream, from the timestream
@@ -24,7 +24,7 @@ A typical start of a calibration configuration:
     - type: chord_pipeline.core.dataquery.QueryAcquisitions
       out: files
       params:
-        acquisition: acq_20261106_022138_583192542
+        night: 2026-11-06            # UTC date of the transit; all acquisitions searched
         source: TAU_A
         source_window: 3.55          # hours on each side of the transit
 
@@ -139,43 +139,215 @@ def source_transit(source, after):
     return float(chord.transit_times(body, after)[0])
 
 
+def source_transits(source, t0, t1):
+    """All transits [UNIX] of a catalogue source between two UNIX times."""
+    import fluxcat
+    from chord_ephem.observers import chord
+
+    body = fluxcat.FluxCatalog[source].skyfield
+    return [float(t) for t in np.atleast_1d(chord.transit_times(body, t0, t1))]
+
+
+def to_date(night):
+    """The UTC date of a night: ``YYYY-MM-DD`` string, date, datetime or UNIX time."""
+    if isinstance(night, datetime.datetime):
+        return (
+            (night if night.tzinfo else night.replace(tzinfo=datetime.timezone.utc))
+            .astimezone(datetime.timezone.utc)
+            .date()
+        )
+    if isinstance(night, datetime.date):
+        return night
+    if isinstance(night, str) and len(night) == 10:
+        return datetime.date.fromisoformat(night)
+    return datetime.datetime.fromtimestamp(to_unix(night), datetime.timezone.utc).date()
+
+
+def acquisition_span(files):
+    """First and last time [UNIX] of an acquisition, from its sorted files.
+
+    Files with no filled time bins (possible at the ends), or that can't be read as
+    X-engine files, are skipped; NaN if there is none.
+    """
+
+    def span(f):
+        try:
+            return file_time_range(f)
+        except (OSError, KeyError):
+            return np.nan, np.nan
+
+    t0 = next((t for t, _ in map(span, files) if np.isfinite(t)), np.nan)
+    t1 = next((t for _, t in map(span, reversed(files)) if np.isfinite(t)), np.nan)
+    return t0, t1
+
+
+def _acquisition_files(acquisition, data_root=None):
+    """The files of each acquisition matching the names or patterns, by directory."""
+    root = None
+    out = {}
+    for acq in acquisition:
+        if not os.path.isabs(acq):
+            root = root or resolve_data_root(data_root)
+            acq = os.path.join(root, acq)
+        for d in sorted(glob.glob(acq)):
+            files = sorted(glob.glob(f"{d}/vis_*.h5"), key=abs_file_idx)
+            if files:
+                out[os.path.basename(os.path.normpath(d))] = files
+    return out
+
+
+def find_transit(source, acquisition="acq_*", night=None, window=3.55, data_root=None):
+    """The acquisition holding a transit of a source and the files around it.
+
+    Gains are valid within one acquisition only (each restart of the F-engine or
+    kotekan changes the delays), so the files are taken from the acquisition that
+    holds the transit only. Where a restart falls within the window, the window is
+    cut there.
+
+    Parameters
+    ----------
+    source : str
+        A source of the flux catalogue, e.g. ``TAU_A``.
+    acquisition : str or list
+        Acquisition names, patterns or paths to search. Default all (``acq_*``).
+    night : str, date or float, optional
+        The UTC date of the transit (``YYYY-MM-DD``). Default: the first transit
+        in the data of `acquisition`.
+    window : float
+        Hours on each side of the transit.
+    data_root : str, optional
+        See :func:`resolve_data_root`.
+
+    Returns
+    -------
+    found : dict
+        ``acquisition`` (name), ``transit`` (UNIX), ``files`` (within the window, in
+        that acquisition), ``before`` and ``after`` (hours of the window covered on
+        each side of the transit), and ``transits`` (all the transits of the source
+        in that acquisition).
+    """
+    acquisition = [acquisition] if isinstance(acquisition, str) else list(acquisition)
+    by_acq = _acquisition_files(acquisition, data_root)
+    if not by_acq:
+        raise RuntimeError(f"No acquisition found for {acquisition}.")
+
+    if night is not None:
+        # Only the acquisitions whose names (start times) are not after the night
+        # can hold its transit; the first transit after 00:00 UTC is that night's
+        date = to_date(night)
+        day0 = datetime.datetime.combine(date, datetime.time(), datetime.timezone.utc)
+        transit = source_transit(source, day0.timestamp())
+        names = [
+            a
+            for a in by_acq
+            if not re.match(r"acq_\d{8}_", a) or a[4:12] <= f"{date:%Y%m%d}"
+        ]
+    else:
+        names = list(by_acq)
+
+    # The acquisition holding the transit. For a night, searched backwards from the
+    # latest acquisition started by then, until one ends before the transit
+    # (acquisitions do not overlap); otherwise the first transit in the data.
+    holder = None
+    if night is not None:
+        for a in sorted(names, reverse=True):
+            a0, a1 = acquisition_span(by_acq[a])
+            if a0 <= transit <= a1:
+                holder = a
+                break
+            if a1 < transit:
+                break
+        if holder is None:
+            stamp = datetime.datetime.fromtimestamp(transit, datetime.timezone.utc)
+            raise RuntimeError(
+                f"No acquisition holds the {source} transit of "
+                f"{stamp:%Y-%m-%d %H:%M} UTC."
+            )
+    else:
+        spans = sorted(
+            (acquisition_span(fs) + (a,) for a, fs in by_acq.items()),
+            key=lambda x: (np.isnan(x[0]), x[0]),
+        )
+        for a0, a1, a in spans:
+            if np.isfinite(a0):
+                transit = source_transit(source, a0)
+                if transit <= a1:
+                    holder = a
+                    break
+        if holder is None:
+            raise RuntimeError(f"No {source} transit in {', '.join(by_acq)}.")
+
+    half = window * 3600.0
+    files = []
+    for f in by_acq[holder]:
+        t0, t1 = file_time_range(f)
+        if np.isfinite(t0) and t1 >= transit - half and t0 <= transit + half:
+            files.append(f)
+
+    transits = source_transits(source, a0, a1)
+
+    return {
+        "acquisition": holder,
+        "transit": transit,
+        "files": files,
+        "before": min(transit - a0, half) / 3600.0,
+        "after": min(a1 - transit, half) / 3600.0,
+        "transits": transits,
+    }
+
+
 class QueryAcquisitions(tasklib.base.MPILoggedTask):
-    """Find the X-engine files of one or more acquisitions.
+    """Find the X-engine files of a night or of one or more acquisitions.
 
     The CHORD analogue of ch_pipeline's ``QueryDatabase``: returns (from `setup`)
     the list of files to pass to :class:`~chord_pipeline.core.io.LoadCorrDataFiles`,
     sorted by their absolute file index.
 
+    CHIME processes a sidereal day at a time, whatever the acquisitions. Here the
+    unit is a night, i.e. a transit of the calibrator: with `source` the files are
+    those within `source_window` of a transit, taken from the one acquisition that
+    holds the transit (gains do not carry over a restart), so an acquisition that
+    spans several nights gives one night per configuration (choose it with `night`)
+    and a restart within the window cuts the window.
+
     Attributes
     ----------
-    acquisition : str or list
+    acquisition : str or list, optional
         Name(s) of the acquisition directories (e.g.
-        ``acq_20261106_022138_583192542``), or full paths. Glob patterns are allowed
-        and all matching acquisitions are included.
+        ``acq_20261106_022138_583192542``), or full paths. Glob patterns are allowed.
+        Default: all (``acq_*``), which needs `night`.
     data_root : str, optional
         Directory holding the acquisitions, for names that are not full paths.
         Default ``$CHORD_DATA_ROOT``, else the location on the cluster or at the
         compute site (:data:`DEFAULT_DATA_ROOTS`).
+    night : str, optional
+        UTC date (``YYYY-MM-DD``) of the transit of `source` to process. Default:
+        the first transit in the data.
     start_time, end_time : float or str, optional
         Keep only the files with data in this range (UNIX time or ISO string, UTC).
     source : str, optional
-        Keep only the files within `source_window` of the first transit of this
-        source (a name of the flux catalogue, e.g. ``TAU_A``) in the data.
+        Keep only the files within `source_window` of a transit of this source (a
+        name of the flux catalogue, e.g. ``TAU_A``), in the acquisition holding it.
     source_window : float
         Hours on each side of the transit. Default 3.55 (2560 samples of 10 s).
+    min_window : float
+        Stop if the acquisition covers less than this many hours on either side of
+        the transit. Default 1.0.
     file_range : list, optional
         ``[start, stop]`` of the (sorted) files, applied after the other
         selections.
     """
 
     acquisition = config.Property(
-        proptype=lambda x: [x] if isinstance(x, str) else list(x)
+        proptype=lambda x: [x] if isinstance(x, str) else list(x), default=None
     )
     data_root = config.Property(proptype=str, default=None)
+    night = config.Property(default=None)
     start_time = config.Property(default=None)
     end_time = config.Property(default=None)
     source = config.Property(proptype=str, default=None)
     source_window = config.Property(proptype=float, default=3.55)
+    min_window = config.Property(proptype=float, default=1.0)
     file_range = config.Property(proptype=list, default=None)
 
     def setup(self):
@@ -202,34 +374,60 @@ class QueryAcquisitions(tasklib.base.MPILoggedTask):
         if not files:
             raise RuntimeError(f"No files found for {self.acquisition}: {msg}")
 
-        self.log.info(
-            f"Found {len(files)} files for {', '.join(self.acquisition)}. {msg}"
-        )
+        self.log.info(f"Found {len(files)} files. {msg}")
         return files
 
     def _find(self):
-        root = None
-        files = []
-        for acq in self.acquisition:
-            if not os.path.isabs(acq):
-                root = root or resolve_data_root(self.data_root)
-                acq = os.path.join(root, acq)
-            files += [
-                f for d in sorted(glob.glob(acq)) for f in glob.glob(f"{d}/vis_*.h5")
-            ]
-        files = sorted(set(files), key=abs_file_idx)
-        msg = ""
+        if self.night is not None and self.source is None:
+            raise ValueError("`night` needs `source` (the calibrator).")
+        acquisition = self.acquisition
+        if acquisition is None:
+            if self.night is None:
+                raise ValueError("Give `acquisition`, or `night` and `source`.")
+            acquisition = ["acq_*"]
+
+        if self.source is not None:
+            found = find_transit(
+                self.source,
+                acquisition,
+                night=self.night,
+                window=self.source_window,
+                data_root=self.data_root,
+            )
+            files = found["files"]
+
+            def utc(t):
+                return datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+
+            msg = (
+                f"{found['acquisition']}: {self.source} transit "
+                f"{utc(found['transit']):%Y-%m-%d %H:%M:%S} UTC, "
+                f"-{found['before']:.2f} h / +{found['after']:.2f} h "
+                f"(window +-{self.source_window} h). "
+            )
+            if min(found["before"], found["after"]) < self.source_window - 1e-3:
+                msg += "The window is cut by the start or end of the acquisition. "
+            others = [t for t in found["transits"] if abs(t - found["transit"]) > 3600]
+            if others:
+                msg += (
+                    "The acquisition holds other transits, on "
+                    + ", ".join(f"{utc(t):%Y-%m-%d}" for t in others)
+                    + " (select them with `night`). "
+                )
+            need = min(self.min_window, self.source_window)
+            if min(found["before"], found["after"]) < need - 1e-6:
+                raise RuntimeError(
+                    f"Less than {need} h of data on one side of the transit. " + msg
+                )
+        else:
+            by_acq = _acquisition_files(acquisition, self.data_root)
+            files = sorted((f for fs in by_acq.values() for f in fs), key=abs_file_idx)
+            msg = ""
 
         t0, t1 = to_unix(self.start_time), to_unix(self.end_time)
-        if files and (self.source is not None or t0 is not None or t1 is not None):
+        if files and (t0 is not None or t1 is not None):
             span = np.array([file_time_range(f) for f in files])
             keep = np.isfinite(span[:, 0])
-            if self.source is not None:
-                transit = source_transit(self.source, np.nanmin(span[:, 0]))
-                half = self.source_window * 3600.0
-                keep &= (span[:, 1] >= transit - half) & (span[:, 0] <= transit + half)
-                stamp = datetime.datetime.fromtimestamp(transit, datetime.timezone.utc)
-                msg += f"{self.source} transit {stamp:%Y-%m-%d %H:%M:%S} UTC, +-{self.source_window} h. "
             if t0 is not None:
                 keep &= span[:, 1] >= t0
             if t1 is not None:
