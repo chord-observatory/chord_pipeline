@@ -105,6 +105,25 @@ def test_freq_selection(acq, serial, params, index):
     np.testing.assert_array_equal(ts.freq, serial.freq[index])
 
 
+@pytest.mark.parametrize(
+    "params, index",
+    [
+        ({}, np.arange(4, 12)),
+        ({"channel_range": [1, 7, 2]}, np.arange(4, 12)[1:7:2]),
+        ({"channel_index": [0, 5, 6]}, np.arange(4, 12)[[0, 5, 6]]),
+    ],
+)
+def test_freq_range(acq, serial, params, index):
+    """`freq_range` selects by frequency; channel_range/index then index within."""
+    _, files, _ = acq
+    freq = serial.freq
+    (ts,) = _load(files, freq_range=[float(freq[4]), float(freq[11])], **params)
+    np.testing.assert_array_equal(ts.freq, freq[index])
+    np.testing.assert_array_equal(_gather(ts.vis), serial.vis[:][index])
+    with pytest.raises(ValueError, match="No channels within freq_range"):
+        _load(files, freq_range=[1e5, 2e5])
+
+
 def test_freq_physical(acq, serial):
     _, files, _ = acq
     (ts,) = _load(

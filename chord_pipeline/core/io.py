@@ -69,6 +69,11 @@ class LoadCorrDataFiles(tasklib.base.ContainerTask):
         all of them, i.e. a single timestream.
     freq_physical : list
         List of physical frequencies in MHz. Given highest priority.
+    freq_range : list
+        `[low, high]` in MHz: only the channels with centres in this range
+        (inclusive). `channel_range` and `channel_index` then index these channels.
+        The files span 300-1500 MHz until acq_20261109_232311 and 150-1600 MHz from
+        acq_20261112_011925; `[300, 1500]` selects the same 6145 channels from both.
     channel_range : list
         Range of frequency channel indices, either `[start, stop, step]`, `[start,
         stop]`, or `[stop]` is acceptable. Given second priority.
@@ -99,6 +104,7 @@ class LoadCorrDataFiles(tasklib.base.ContainerTask):
     files_per_container = config.Property(proptype=int, default=None)
 
     freq_physical = config.Property(proptype=list, default=[])
+    freq_range = config.Property(proptype=list, default=[])
     channel_range = config.Property(proptype=list, default=[])
     channel_index = config.Property(proptype=list, default=[])
 
@@ -214,6 +220,22 @@ class LoadCorrDataFiles(tasklib.base.ContainerTask):
             return sorted(
                 {int(np.argmin(np.abs(freq - f))) for f in self.freq_physical}
             )
+        if self.freq_range:
+            low, high = self.freq_range
+            ind = np.flatnonzero((freq >= low) & (freq <= high))
+            if len(ind) == 0:
+                raise ValueError(
+                    f"No channels within freq_range {self.freq_range} MHz (the files "
+                    f"span {freq.min():.1f}-{freq.max():.1f} MHz)."
+                )
+            if self.channel_range and (len(self.channel_range) <= 3):
+                ind = ind[slice(*self.channel_range)]
+            elif self.channel_index:
+                ind = ind[list(self.channel_index)]
+            step = np.unique(np.diff(ind))
+            if len(ind) > 1 and len(step) == 1 and step[0] > 0:
+                return slice(int(ind[0]), int(ind[-1]) + 1, int(step[0]))
+            return ind.tolist()
         if self.channel_range and (len(self.channel_range) <= 3):
             return slice(*self.channel_range)
         if self.channel_index:
