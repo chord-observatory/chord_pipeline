@@ -7,6 +7,7 @@ from draco.core import containers
 from chord_pipeline.analysis.calibration import (
     FlagAmplitude,
     InterpolateCalibratorAbsorption,
+    InterpolateGainFullBand,
     InterpolateGainOverFrequency,
     PerformEigenDecomp,
 )
@@ -275,3 +276,86 @@ def test_interpolate_calibrator_absorption_explicit_range():
     task.read_config({"v_lsr_range": [-5.0, 0.0]})
     out = task.process(gain)
     np.testing.assert_allclose(out.attrs["absorption_freq"], [1420.5078125])
+
+
+# InterpolateGainFullBand
+
+
+def _band_gain(seed=3):
+    """Gains on the X-engine channels 600-1000 MHz: smooth bandpass x 3 % ripple x a
+    delay per input; a few gaps (1 channel, 5 MHz, 60 MHz) in every input but the
+    last, which has no measured gain."""
+    labels = _labels()
+    ninput = len(labels)
+    inp = np.zeros(ninput, dtype=[("chan_id", "<u2"), ("correlator_input", "U16")])
+    inp["chan_id"] = [d + 64 * p for p in range(2) for d in range(NDISH)]
+    inp["correlator_input"] = labels
+    chan = np.arange(1536, 3585)
+    freq = np.zeros(len(chan), dtype=[("centre", "<f8"), ("width", "<f8")])
+    freq["width"] = 0.1953125
+    freq["centre"] = 300.0 + 0.1953125 * chan
+    gain = containers.StaticGainData(freq=freq, input=inp)
+    gain.add_dataset("weight")
+
+    rng = np.random.default_rng(seed)
+    f = freq["centre"][:, None]
+    tau = rng.uniform(-0.004, 0.004, ninput)  # us
+    truth = (
+        rng.uniform(40, 60, ninput)
+        * (1 + 0.2 * ((f - 800) / 200) ** 2)
+        * (1 + 0.03 * np.sin(2 * np.pi * f / 25.0 + rng.uniform(0, 6, ninput)))
+        * np.exp(2j * np.pi * f * tau)
+    )
+    measured = truth * (1 + 1e-4 * rng.standard_normal(truth.shape))
+    gaps = {
+        "1 channel": np.arange(len(chan)) == 700,
+        "5 MHz": (freq["centre"] >= 760) & (freq["centre"] < 765),
+        "60 MHz": (freq["centre"] >= 850) & (freq["centre"] < 910),
+    }
+    weight = np.full(truth.shape, 1e4)
+    for m in gaps.values():
+        weight[m] = 0.0
+    weight[:, -1] = 0.0
+    _set(gain.gain, measured)
+    _set(gain.weight, weight)
+    return gain, truth, measured, weight, gaps
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_interpolate_gain_full_band(in_place):
+    gain, truth, measured, weight, gaps = _band_gain()
+    task = InterpolateGainFullBand()
+    task.read_config({"in_place": in_place})
+    out = task.process(gain)
+    assert type(out) is containers.StaticGainData
+    assert (out is gain) == in_place
+
+    g, w = _full(out.gain), _full(out.weight)
+    good = weight > 0
+    # Measured gains and their weights unchanged; the input without gains untouched
+    np.testing.assert_array_equal(g[good], measured[good])
+    np.testing.assert_array_equal(w[good], weight[good])
+    np.testing.assert_array_equal(g[:, -1], measured[:, -1])
+    assert (w[:, -1] == 0).all()
+    # The gaps are filled, with a weight; the wide gap stays at the level of the edges
+    for name, m in gaps.items():
+        e = g[m, :-1] / truth[m, :-1]
+        tol = 0.07 if name == "60 MHz" else 0.01
+        assert np.abs(np.abs(e) - 1).max() < tol, name
+        assert np.abs(np.angle(e)).max() < tol, name
+        assert (np.isfinite(w[m, :-1]) & (w[m, :-1] > 0)).all(), name
+
+
+def test_interpolate_gain_full_band_after_absorption():
+    # Runs after the interpolation over Tau A's HI absorption; the HI channels keep
+    # the gains from there and the other flagged channel is filled
+    gain, truth, hi, flagged = _hi_band_gain()
+    absorbed = InterpolateCalibratorAbsorption()
+    absorbed.read_config({})
+    before = absorbed.process(gain)
+    g_hi = _full(before.gain)[hi]
+    task = InterpolateGainFullBand()
+    task.read_config({"min_valid": 10})
+    out = task.process(before)
+    np.testing.assert_array_equal(_full(out.gain)[hi], g_hi)
+    assert (_full(out.weight) > 0).all()
