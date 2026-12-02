@@ -1,14 +1,15 @@
-"""Tasks for IO.
+"""Tasks for loading data.
 
-Tasks for finding and loading the CHORD X-engine visibility files. These mirror
-ch_pipeline's ``QueryDatabase`` and ``LoadCorrDataFiles``, but use
-:mod:`chord_util.andata` in place of :mod:`ch_util.andata`.
+:class:`LoadCorrDataFiles` loads the CHORD X-engine visibility files, like
+ch_pipeline's ``LoadCorrDataFiles`` but with :mod:`chord_util.andata` in place of
+:mod:`ch_util.andata`. Finding the files is done by
+:mod:`chord_pipeline.core.dataquery` (:class:`~.dataquery.QueryAcquisitions`).
 
 A typical configuration to concatenate a whole acquisition into one timestream:
 
 .. code-block:: yaml
 
-    - type: chord_pipeline.core.io.QueryAcquisitionFiles
+    - type: chord_pipeline.core.dataquery.QueryAcquisitions
       out: filelist
       params:
         acquisition: acq_20260911_232919_986789057
@@ -24,9 +25,7 @@ A typical configuration to concatenate a whole acquisition into one timestream:
 from __future__ import annotations
 
 import gc
-import glob
 import os
-import re
 
 import h5py
 import numpy as np
@@ -36,67 +35,22 @@ from chord_util import andata
 
 from .container import CHORDTimeStream
 
-# Where the pathfinder X-engine data lives on the cluster
-DEFAULT_DATA_ROOT = "/project/rrg-kmsmith/chord-data/kotekan_vis_files/subset"
+from .dataquery import QueryAcquisitions, abs_file_idx
 
-_FNAME_RE = re.compile(r"vis_(\d+)_\d{8}T_\d{6}_\d{9}\.h5$")
-
-
-def _abs_file_idx(path):
-    """The absolute file index encoded in an X-engine file name."""
-    m = _FNAME_RE.search(os.path.basename(path))
-    return int(m.group(1)) if m else -1
+# Kept for the existing configurations; use dataquery.abs_file_idx
+_abs_file_idx = abs_file_idx
 
 
-class QueryAcquisitionFiles(tasklib.base.MPILoggedTask):
-    """Find the X-engine files of an acquisition.
-
-    The CHORD analogue of ch_pipeline's ``QueryDatabase``: returns (from
-    `setup`) the list of files to pass to :class:`LoadCorrDataFiles`.
-
-    Attributes
-    ----------
-    acquisition : str
-        Name of the acquisition directory (e.g.
-        ``acq_20260911_232919_986789057``), or a full path to it. Glob patterns
-        are allowed and all matching acquisitions are included.
-    data_root : str
-        Directory holding the acquisitions, used if `acquisition` is not a full
-        path. Default is the pathfinder subset stream.
-    file_range : list, optional
-        ``[start, stop]`` to only use a range of the (sorted) files.
-    """
-
-    acquisition = config.Property(proptype=str)
-    data_root = config.Property(proptype=str, default=DEFAULT_DATA_ROOT)
-    file_range = config.Property(proptype=list, default=None)
+class QueryAcquisitionFiles(QueryAcquisitions):
+    """Deprecated: use :class:`chord_pipeline.core.dataquery.QueryAcquisitions`."""
 
     def setup(self):
-        """Find the files.
-
-        Returns
-        -------
-        files : list
-            The files, sorted by their absolute file index.
-        """
-        files = None
-        if self.comm.rank == 0:
-            acq = self.acquisition
-            if not os.path.isabs(acq):
-                acq = os.path.join(self.data_root, acq)
-            files = [
-                f for d in sorted(glob.glob(acq)) for f in glob.glob(f"{d}/vis_*.h5")
-            ]
-            files = sorted(files, key=_abs_file_idx)
-            if self.file_range is not None:
-                files = files[slice(*self.file_range)]
-        files = self.comm.bcast(files, root=0)
-
-        if not files:
-            raise RuntimeError(f"No files found for acquisition {self.acquisition}.")
-
-        self.log.info(f"Found {len(files)} files for {self.acquisition}.")
-        return files
+        """Find the files (see :class:`~chord_pipeline.core.dataquery.QueryAcquisitions`)."""
+        self.log.warning(
+            "chord_pipeline.core.io.QueryAcquisitionFiles is deprecated: use "
+            "chord_pipeline.core.dataquery.QueryAcquisitions."
+        )
+        return super().setup()
 
 
 class LoadCorrDataFiles(tasklib.base.ContainerTask):

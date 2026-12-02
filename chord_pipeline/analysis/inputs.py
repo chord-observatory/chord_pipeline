@@ -44,6 +44,9 @@ class SelectInputs(tasklib.base.ContainerTask):
     exclude_labels : list
         Labels of inputs to remove in addition (e.g. ``["A1p1", "A1p2"]``).
         Default is none.
+
+    To remove the inputs an :class:`~chord_pipeline.core.container.InputMap` marks as
+    not to be used, use :class:`SelectGoodInputs`.
     """
 
     input_type = config.enum(list(_INPUT_TYPES), default="dish")
@@ -56,6 +59,23 @@ class SelectInputs(tasklib.base.ContainerTask):
         ----------
         data : CHORDTimeStream
             Unstacked timestream to select from.
+
+        Returns
+        -------
+        out : CHORDTimeStream
+            Container of the same type holding only the selected inputs.
+        """
+        return self._select(data, None)
+
+    def _select(self, data, inputmap):
+        """Select the inputs (and those `inputmap` marks as good, if given).
+
+        Parameters
+        ----------
+        data : CHORDTimeStream
+            Unstacked timestream to select from.
+        inputmap : InputMap or None
+            Remove the inputs it marks as not to be used.
 
         Returns
         -------
@@ -83,6 +103,12 @@ class SelectInputs(tasklib.base.ContainerTask):
         if unknown:
             self.log.warning(f"Labels to exclude not found in data: {sorted(unknown)}")
         keep &= ~np.isin(labels, self.exclude_labels)
+        if inputmap is not None:
+            if not np.array_equal(inputmap.labels, labels):
+                raise ValueError(
+                    "The input map is not that of these data (inputs differ)."
+                )
+            keep &= np.asarray(inputmap.good[:], dtype=bool)
 
         isel = np.flatnonzero(keep)
         if len(isel) == 0:
@@ -173,6 +199,34 @@ class SelectInputs(tasklib.base.ContainerTask):
         out.attrs["num_prod"] = len(psel)
 
         return out
+
+
+class SelectGoodInputs(SelectInputs):
+    """Keep the inputs that an input map marks as good.
+
+    Takes ``in: [tstream, inputmap]``, the input map being that of
+    :class:`~chord_pipeline.core.dataquery.QueryInputs` for these data, so that the
+    bad inputs of a night come from the data (real-time flags) and the feed mask
+    history instead of a list in the configuration. `input_type` and
+    `exclude_labels` apply too (`exclude_labels` as a manual override).
+    """
+
+    def process(self, data, inputmap):
+        """Select the inputs.
+
+        Parameters
+        ----------
+        data : CHORDTimeStream
+            Unstacked timestream to select from.
+        inputmap : InputMap
+            The inputs to use.
+
+        Returns
+        -------
+        out : CHORDTimeStream
+            Container of the same type holding only the good inputs.
+        """
+        return self._select(data, inputmap)
 
 
 class RemoveRFIMonitors(SelectInputs):

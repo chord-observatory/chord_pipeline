@@ -24,7 +24,7 @@ from typing import Optional
 import numpy as np
 
 from caput import config
-from caput.pipeline import Task
+from caput.pipeline import tasklib
 from chord_util import layout as chord_layout
 
 from drift.core.telescope import PolarisedTelescope
@@ -181,43 +181,136 @@ class _InputLayout:
         self.polarisation = polarisation
 
 
+#: Channels of the X-engine data: 300 MHz + 0.1953125 MHz x i, i = 0 ... 6144
+XENGINE_FREQ_START = 300.0
+XENGINE_CHANNEL_WIDTH = 1600.0 / 8192
+XENGINE_NUM_FREQ = 6145
+
+
 class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
     """The CHORD pathfinder: one feed per correlator input.
 
-    Unlike the grid telescopes above, the feeds are the inputs of a layout file
-    (see :mod:`chord_util.layout`), in the order of the data, and the bad inputs are
-    removed from the feed mask.
+    The usual way to make it is from the data of a night, with
+    :meth:`from_data` or the :class:`TelescopeFromData` task: the channels, the
+    inputs (labels, positions, polarisations), the pointing and the inputs not to
+    use then all come from the data and its
+    :class:`~chord_pipeline.core.container.InputMap`, and match the data by
+    construction.
+
+    From a configuration alone (e.g. for simulations) the feeds are those of a
+    layout file (:mod:`chord_util.layout`) and the channels those of the X-engine
+    (300 MHz + 0.1953125 MHz x i, 6145 channels), so that ``channel_range`` uses the
+    same channel indices as the data and
+    :class:`~chord_pipeline.core.io.LoadCorrDataFiles`.
 
     Attributes
     ----------
     layout_file : str, optional
-        Layout file. Default the pathfinder layout of chord_util.
+        Layout file, when not made from data. Default the pathfinder layout of
+        chord_util.
     bad_inputs : list of str
-        Labels of the inputs to remove.
-    freq_list : list of float, optional
-        Explicit channel centres in MHz, for data with a selection of channels.
-        Default the channels of the CHORD band.
+        Labels of the inputs to remove from the feed mask.
+    dec_pointing : float, optional
+        Declination [deg] of the pointing. Sets ``elevation_pointing_offset``.
     """
+
+    freq_start = config.Property(proptype=float, default=XENGINE_FREQ_START)
+    freq_end = config.Property(
+        proptype=float,
+        default=XENGINE_FREQ_START + XENGINE_NUM_FREQ * XENGINE_CHANNEL_WIDTH,
+    )
+    num_freq = config.Property(proptype=int, default=XENGINE_NUM_FREQ)
+    channel_range = config.Property(proptype=list, default=None)
 
     layout_file = config.Property(proptype=str, default=None)
     bad_inputs = config.Property(proptype=list, default=[])
-    freq_list = config.Property(proptype=list, default=None)
+    dec_pointing = config.Property(proptype=float, default=None)
+
+    # Set by from_data
+    _data_freq = None
+    _data_inputs = None
 
     def _finalise_config(self):
         super()._finalise_config()
-        layout = chord_layout.read_layout(self.layout_file)
+        if self.dec_pointing is not None:
+            self.elevation_pointing_offset = self.dec_pointing - self.latitude
+        if self._data_inputs is not None:
+            labels, chan_id, pos, pol = self._data_inputs
+        else:
+            layout = chord_layout.read_layout(self.layout_file)
+            labels = np.asarray(layout["label"]).astype(str)
+            chan_id = np.asarray(layout["chan_id"]).astype(int)
+            pos = np.column_stack([layout["ew_m"], layout["ns_m"]])
+            pol = np.asarray(layout["pol"]).astype(str)
         self.layout_obj = _InputLayout(
-            np.column_stack([layout["ew_m"], layout["ns_m"]]).astype(np.float64),
-            np.asarray(layout["pol"]).astype(str),
+            np.asarray(pos, dtype=np.float64), np.asarray(pol).astype(str)
         )
-        self.input_labels = np.asarray(layout["label"]).astype(str)
-        self.input_chan_id = np.asarray(layout["chan_id"]).astype(int)
+        self.input_labels = np.asarray(labels).astype(str)
+        self.input_chan_id = np.asarray(chan_id).astype(int)
+
+    @classmethod
+    def from_data(cls, data, inputmap=None, **conf):
+        """Make the telescope of a timestream.
+
+        Parameters
+        ----------
+        data : CHORDTimeStream
+            The data (X-engine files or a saved timestream): channels
+            (``index_map/freq``), inputs (``index_map/input``, ``input_info``) and
+            pointing (attributes).
+        inputmap : InputMap, optional
+            The inputs to use (:class:`~chord_pipeline.core.dataquery.QueryInputs`).
+            Default all.
+        **conf
+            Other configuration of the telescope (e.g. ``beam_spec``,
+            ``tsys_flat``). ``bad_inputs`` and ``dec_pointing``, if given, override
+            the input map and the data.
+        """
+        from chord_ephem.observers import chord
+
+        freq = data.index_map["freq"]
+        freq = np.asarray(
+            freq["centre"] if freq.dtype.names else freq, dtype=np.float64
+        )
+        labels = _labels(data.index_map["input"])
+        chan_id = np.asarray(data.index_map["input"]["chan_id"]).astype(int)
+        info = data["input_info"]
+        pos = np.asarray(info["feed_positions_m"][:], dtype=np.float64)[:, :2]
+        pol = np.where(np.asarray(info["pol"][:]) == 0, "X", "Y")
+
+        if inputmap is not None:
+            if not np.array_equal(inputmap.labels, labels):
+                raise ValueError(
+                    "The input map is not that of these data (inputs differ)."
+                )
+            conf.setdefault("bad_inputs", list(inputmap.bad_labels))
+        if "dec_pointing" not in conf:
+            conf["dec_pointing"] = chord_layout.pointing_dec(data.attrs)
+
+        lat, lon = data.attrs.get("itrs_lat_deg"), data.attrs.get("itrs_lon_deg")
+        if lat is not None and (
+            abs(lat - chord.latitude) > 1e-3 or abs(lon - chord.longitude) > 1e-3
+        ):
+            logging.getLogger(__name__).warning(
+                f"Site of the data ({lat:.5f}, {lon:.5f}) differs from chord_ephem's "
+                f"({chord.latitude:.5f}, {chord.longitude:.5f}); using chord_ephem's."
+            )
+        conf.setdefault("latitude", chord.latitude)
+        conf.setdefault("longitude", chord.longitude)
+
+        tel = cls.__new__(cls)
+        tel._data_freq = freq
+        tel._data_inputs = (labels, chan_id, pos, pol)
+        tel.__init__()
+        tel.read_config(conf)
+        return tel
 
     def calculate_frequencies(self):
-        """Use the explicit channel centres, if there are any."""
-        if self.freq_list is None:
-            return super().calculate_frequencies()
-        self._frequencies = np.array(self.freq_list, dtype=np.float64)
+        """The channels of the data when made from data, else the X-engine channels."""
+        if self._data_freq is not None:
+            self._frequencies = np.array(self._data_freq, dtype=np.float64)
+            return
+        super().calculate_frequencies()
 
     @property
     def input_index(self):
@@ -236,94 +329,57 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         return beam_map, beam_mask & good[:, None] & good[None, :]
 
 
-def _first_time(fh):
-    """UNIX time of the first sample of a timestream or an X-engine file."""
-    if "index_map/time" in fh:
-        t0 = fh["index_map/time"][0]
-        return float(t0["ctime"] if t0.dtype.names else t0)
-    # X-engine file: the first filled time bin (unfilled bins have zero time)
-    t_ns = fh["time_center_t_inst_ns"][:]
-    return float(t_ns[t_ns != 0][0]) * 1e-9
+def _labels(index_map_input):
+    return np.array(
+        [
+            x.decode() if isinstance(x, bytes) else str(x)
+            for x in index_map_input["correlator_input"]
+        ]
+    )
 
 
-class LoadPathfinderTelescope(Task):
-    """Make the CHORD pathfinder telescope.
+class TelescopeFromData(tasklib.base.MPILoggedTask):
+    """Make the pathfinder telescope from the data of a night.
 
-    The layout is the same every night, and the pointing and the bad inputs are not.
-    Both of these are taken here from ``data_file``, unless they are given explicitly:
-    the pointing from its attributes, and the bad inputs from the feed mask history
-    (:func:`chord_util.layout.bad_inputs_at`) at its first time.
+    Takes the first timestream and its input map (``in: [tstream, inputmap]``) and
+    outputs a
+    :class:`CHORDPathfinder` with the channels, inputs and pointing of the data and
+    the inputs to use of the input map (:meth:`CHORDPathfinder.from_data`). Later
+    timestreams are ignored. Tasks that need the telescope get it with
+    ``requires: tel``.
 
     Attributes
     ----------
-    layout_file : str, optional
-        Layout file. Default the pathfinder layout of chord_util.
-    data_file : str, optional
-        A timestream or X-engine file of the data to analyse.
-    dec_pointing : float, optional
-        Declination of the pointing in degrees. Default from the attributes of
-        ``data_file``.
-    bad_inputs : list of str, optional
-        Labels of the bad inputs. Default from the feed mask history at the time of
-        ``data_file``.
-    feedmask_file : str, optional
-        Feed mask history. Default that of chord_util.
-    freq_file : str, optional
-        A file with the channels of the data, when they are a selection of the band
-        (for ``CollateProducts``).
-    freq_list : list of float, optional
-        The channel centres in MHz, instead of ``freq_file``.
-
-    Notes
-    -----
-    The pointing sets only the beam model of the telescope. The eigen-calibration
-    uses the source's own coordinates.
+    telescope_config : dict
+        Other configuration of the telescope (``beam_spec``, ``tsys_flat``, ...).
     """
 
-    layout_file = config.Property(proptype=str, default=None)
-    data_file = config.Property(proptype=str, default=None)
-    dec_pointing = config.Property(proptype=float, default=None)
-    bad_inputs = config.Property(proptype=list, default=None)
-    feedmask_file = config.Property(proptype=str, default=None)
-    freq_file = config.Property(proptype=str, default=None)
-    freq_list = config.Property(proptype=list, default=None)
+    telescope_config = config.Property(proptype=dict, default={})
 
-    def setup(self):
-        """Return the telescope."""
-        import h5py
-        from chord_ephem.observers import chord
+    _done = False
 
-        dec, time = self.dec_pointing, None
-        if self.data_file is not None:
-            with h5py.File(self.data_file, "r") as fh:
-                if dec is None:
-                    dec = chord_layout.pointing_dec(fh.attrs)
-                time = _first_time(fh)
-        if dec is None:
-            raise ValueError("Give data_file or dec_pointing.")
+    def next(self, data, inputmap):
+        """Make the telescope (once).
 
-        bad = self.bad_inputs
-        if bad is None:
-            if time is None:
-                raise ValueError("Give data_file or bad_inputs.")
-            bad = sorted(chord_layout.bad_inputs_at(time, self.feedmask_file))
+        Parameters
+        ----------
+        data : CHORDTimeStream
+            Timestream of the night.
+        inputmap : InputMap
+            The inputs to use (:class:`~chord_pipeline.core.dataquery.QueryInputs`).
 
-        freq_list = self.freq_list
-        if self.freq_file is not None:
-            with h5py.File(self.freq_file, "r") as fh:
-                freq_list = [float(f) for f in fh["index_map/freq"]["centre"][:]]
-
-        logging.getLogger(__name__).info(
-            f"Pointing Dec {dec:.3f} deg, {len(bad)} bad inputs: {bad}"
+        Returns
+        -------
+        tel : CHORDPathfinder
+            The telescope (only for the first timestream).
+        """
+        if self._done:
+            return None
+        self._done = True
+        tel = CHORDPathfinder.from_data(data, inputmap, **dict(self.telescope_config))
+        self.log.info(
+            f"Telescope from the data: {len(tel.frequencies)} channels "
+            f"({tel.frequencies[0]:.3f}-{tel.frequencies[-1]:.3f} MHz), {tel.nfeed} inputs "
+            f"({len(tel.bad_inputs)} not used), pointing Dec {tel.elevation_pointing_offset + tel.latitude:.3f} deg"
         )
-        conf = {
-            "bad_inputs": list(bad),
-            "latitude": chord.latitude,
-            "longitude": chord.longitude,
-            "elevation_pointing_offset": dec - chord.latitude,
-        }
-        if self.layout_file is not None:
-            conf["layout_file"] = self.layout_file
-        if freq_list is not None:
-            conf["freq_list"] = freq_list
-        return CHORDPathfinder.from_config(conf)
+        return tel

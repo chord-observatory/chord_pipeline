@@ -46,9 +46,12 @@ Tasks should go into the appropriate subdirectory of `chord_pipeline/`.
 
 - `chord_pipeline/core/`: the basic building blocks
   - `container.py`: containers for CHORD data products.
-  - `io.py`: tasks to find and load data, e.g. `QueryAcquisitionFiles` and
-    `LoadCorrDataFiles`.
-  - `telescope.py`: telescope models of the CHORD array
+  - `dataquery.py`: tasks to find the data of a night (`QueryAcquisitions`) and to
+    describe its inputs and choose the ones to use (`QueryInputs`, from the
+    real-time input flags of the data and the feed mask history of chord_util).
+  - `io.py`: tasks to load data (`LoadCorrDataFiles`).
+  - `telescope.py`: telescope models of the CHORD array; `CHORDPathfinder` made from
+    the data of a night by `TelescopeFromData`
 - `chord_pipeline/analysis/`: tasks operating on data.
   - `calibration.py`: eigen-calibration with a point source transit
     (eigendecomposition, response, transit fit, gains, flagging and
@@ -68,7 +71,7 @@ a single timestream, distributed over frequency, and saves it:
 ```yaml
 pipeline:
   tasks:
-    - type: chord_pipeline.core.io.QueryAcquisitionFiles
+    - type: chord_pipeline.core.dataquery.QueryAcquisitions
       out: filelist
       params:
         acquisition: acq_20260911_232919_986789057
@@ -89,9 +92,44 @@ pipeline:
         output_name: "tstream_dish_{tag}.h5"
 ```
 
+The acquisitions are looked for in `data_root`, else in `$CHORD_DATA_ROOT`, else in
+the first existing directory of `dataquery.DEFAULT_DATA_ROOTS`:
+`/project/rrg-kmsmith/chord-data/kotekan_vis_files/subset` on Fir, and
+`/mnt/cs00/data/kotekan_vis_files/subset` at the compute site. So nothing needs to be
+set on either machine; use `data_root` or `CHORD_DATA_ROOT` for another location.
+
 Run it with `mpirun -np <N> caput-pipeline run config.yaml`. A full-band,
 48-input timestream needs ~32 GB of memory per hour of data; use
 `channel_range`, `input_type: dish` or `files_per_container` to reduce it.
+
+## Example: the inputs and the telescope of a night
+
+The inputs to use and the telescope come from the data, not from lists in the
+configuration:
+
+```yaml
+    - type: chord_pipeline.core.dataquery.QueryInputs
+      in: tstream
+      out: inputmap
+      params:
+        save: true
+        output_name: "inputmap_{tag}.h5"
+
+    - type: chord_pipeline.core.telescope.TelescopeFromData
+      in: [tstream, inputmap]
+      out: tel
+
+    - type: chord_pipeline.analysis.inputs.SelectGoodInputs
+      in: [tstream, inputmap]
+      out: tstream_good
+```
+
+Tasks that need the telescope take it with `requires: tel`. An input is used when
+the real-time pipeline flagged it for at most half the time (`rt_threshold`) and
+the feed mask history (`chord_util/data/pathfinder_feedmask.yaml`, or
+`feedmask_file`) does not list it as bad; an entry can also list `good_inputs`,
+real-time false positives to keep. The input map says why each input is not
+used.
 
 ## Tests
 
