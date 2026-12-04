@@ -197,6 +197,12 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
     :class:`~chord_pipeline.core.container.InputMap`, and match the data by
     construction.
 
+    The positions are east and north of the X-engine's grid as it is oriented
+    (``grid_orientation`` of the data, :func:`chord_util.layout.enu_positions`),
+    and ``feedheights`` is the height [m] of each input above the horizontal
+    plane of the origin: the grid is not level, and the X-engine's beamformer and
+    fringestop use these positions.
+
     From a configuration alone (e.g. for simulations) the feeds are those of a
     layout file (:mod:`chord_util.layout`) and the channels those of the X-engine
     (300 MHz + 0.1953125 MHz x i, 6145 channels), so that ``channel_range`` uses the
@@ -235,12 +241,13 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         if self.dec_pointing is not None:
             self.elevation_pointing_offset = self.dec_pointing - self.latitude
         if self._data_inputs is not None:
-            labels, chan_id, pos, pol = self._data_inputs
+            labels, chan_id, pos, pol, self.feedheights = self._data_inputs
         else:
             layout = chord_layout.read_layout(self.layout_file)
             labels = np.asarray(layout["label"]).astype(str)
             chan_id = np.asarray(layout["chan_id"]).astype(int)
             pos = np.column_stack([layout["ew_m"], layout["ns_m"]])
+            self.feedheights = np.array(layout["up_m"], dtype=np.float64)
             pol = np.asarray(layout["pol"]).astype(str)
         self.layout_obj = _InputLayout(
             np.asarray(pos, dtype=np.float64), np.asarray(pol).astype(str)
@@ -275,7 +282,11 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         labels = _labels(data.index_map["input"])
         chan_id = np.asarray(data.index_map["input"]["chan_id"]).astype(int)
         info = data["input_info"]
-        pos = np.asarray(info["feed_positions_m"][:], dtype=np.float64)[:, :2]
+        # The X-engine gives the positions on its grid, which is not level
+        pos = chord_layout.enu_positions(
+            info["feed_positions_m"][:], data.attrs.get("grid_orientation")
+        )
+        pos, height = pos[:, :2], pos[:, 2]
         pol = np.where(np.asarray(info["pol"][:]) == 0, "X", "Y")
 
         if inputmap is not None:
@@ -300,7 +311,7 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
 
         tel = cls.__new__(cls)
         tel._data_freq = freq
-        tel._data_inputs = (labels, chan_id, pos, pol)
+        tel._data_inputs = (labels, chan_id, pos, pol, height)
         tel.__init__()
         tel.read_config(conf)
         return tel
