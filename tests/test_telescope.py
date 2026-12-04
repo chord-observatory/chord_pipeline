@@ -77,7 +77,21 @@ def test_from_data(tstream, acq, mpi_tmp_path):
     assert np.array_equal(tel.frequencies, tstream.freq)
     assert list(tel.input_index["correlator_input"]) == truth["labels"]
     assert sorted(tel.bad_inputs) == ["B3p2", "RFIB4p1", "RFIB4p2"]
-    assert np.allclose(tel.feedpositions, tstream["input_info/feed_positions_m"][:, :2])
+    pos = tstream["input_info/feed_positions_m"][:]
+    assert np.allclose(tel.feedpositions, pos[:, :2])
+    assert np.allclose(tel.feedheights, pos[:, 2])
+    # A grid that is not level: x axis down to the east
+    tilt = np.radians(0.41)
+    orientation = np.array(
+        [[np.cos(tilt), 0, -np.sin(tilt)], [0, 1, 0], [np.sin(tilt), 0, np.cos(tilt)]]
+    )
+    tstream.attrs["grid_orientation"] = orientation
+    try:
+        tilted = CHORDPathfinder.from_data(tstream, im)
+    finally:
+        del tstream.attrs["grid_orientation"]
+    assert np.allclose(tilted.feedpositions, (pos @ orientation)[:, :2])
+    assert np.allclose(tilted.feedheights, (pos @ orientation)[:, 2])
     dec = chord_layout.pointing_dec(tstream.attrs)
     assert tel.elevation_pointing_offset == pytest.approx(dec - tel.latitude)
     i = truth["labels"].index("B3p2")
