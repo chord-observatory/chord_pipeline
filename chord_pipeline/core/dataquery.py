@@ -586,7 +586,11 @@ class QueryInputs(tasklib.base.ContainerTask):
                 )
             reason.append("; ".join(why))
 
-        self._check_layout(labels, pos, pol)
+        self._check_layout(
+            labels,
+            chord_layout.enu_positions(pos, ts.attrs.get("grid_orientation")),
+            pol,
+        )
 
         out = InputMap(input=ts.input, attrs_from=ts, distributed=False, comm=ts.comm)
         out.feed_positions[:] = pos
@@ -636,7 +640,9 @@ class QueryInputs(tasklib.base.ContainerTask):
         di = {lab: i for i, lab in enumerate(labels)}
         for lab in common:
             j, k = ri[lab], di[lab]
-            off = np.hypot(ref["ew_m"][j] - pos[k, 0], ref["ns_m"][j] - pos[k, 1])
+            off = np.linalg.norm(
+                [ref[c][j] - pos[k, i] for i, c in enumerate(("ew_m", "ns_m", "up_m"))]
+            )
             if not off <= self.layout_tol:
                 problems.append(f"{lab} moved by {off:.3f} m from the reference layout")
             if str(ref["pol"][j]) != pol[k]:

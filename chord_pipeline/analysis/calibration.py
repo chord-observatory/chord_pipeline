@@ -483,9 +483,13 @@ class EigenCalibration(tasklib.base.ContainerTask):
 
         # Compute distances
         dist = self.telescope.feedpositions.copy()
+        # Height of the feeds, for a telescope that has it (a grid that is not level)
+        height = getattr(self.telescope, "feedheights", None)
+        height = np.zeros(len(dist)) if height is None else np.array(height, dtype=float)
         for pp, feeds in enumerate(pol):
             dist_ref = dist[self.phase_ref[pp], :]
             dist[feeds, :] = dist[feeds, :] - dist_ref
+            height[feeds] = height[feeds] - height[self.phase_ref[pp]]
 
         # Check for feeds that do not have a valid distance (feedpos are set to nan)
         no_distance = np.flatnonzero(np.any(np.isnan(dist), axis=1))
@@ -629,6 +633,7 @@ class EigenCalibration(tasklib.base.ContainerTask):
                     src_dec,
                     dist[feeds, 0, np.newaxis] / lmbda,
                     dist[feeds, 1, np.newaxis] / lmbda,
+                    height[feeds, np.newaxis] / lmbda,
                 )
 
                 # Normalize by source flux

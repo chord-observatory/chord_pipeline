@@ -303,11 +303,11 @@ def test_inputs_layout_check(tstream, acq, mpi_tmp_path):
     fm = mpi_tmp_path / "feedmask_empty.yaml"
     if mpitools.rank0:
         rows = [
-            f"{lab} {i} {float(pos[i, 0]) + (0.5 if lab == 'B3p1' else 0.0)!r} {float(pos[i, 1])!r} {pol[i]}"
+            f"{lab} {i} {float(pos[i, 0]) + (0.5 if lab == 'B3p1' else 0.0)!r} {float(pos[i, 1])!r} {float(pos[i, 2])!r} {pol[i]}"
             for i, lab in enumerate(truth["labels"])
             if lab != "B4p2"
         ]
-        lay.write_text("# label chan_id ew_m ns_m pol\n" + "\n".join(rows) + "\n")
+        lay.write_text("# label chan_id ew_m ns_m up_m pol\n" + "\n".join(rows) + "\n")
         _feedmask(fm, truth["time"][0])
     mpitools.barrier()
     with pytest.raises(
