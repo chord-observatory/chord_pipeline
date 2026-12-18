@@ -2,13 +2,9 @@
 
 import numpy as np
 import pytest
-from chord_util.layout import enu_positions
-from draco.analysis.transform import CollateProducts
 from draco.core import containers
-from draco.util.interferometry import fringestop_phase
 
 from chord_pipeline.analysis.calibration import (
-    CorrectFeedHeights,
     FlagAmplitude,
     InterpolateCalibratorAbsorption,
     InterpolateGainFullBand,
@@ -363,70 +359,3 @@ def test_interpolate_gain_full_band_after_absorption():
     out = task.process(before)
     np.testing.assert_array_equal(_full(out.gain)[hi], g_hi)
     assert (_full(out.weight) > 0).all()
-
-
-@pytest.fixture
-def tilted_tel(tmp_path):
-    """Two rows of dishes on a grid tilted like the pathfinder's."""
-    x = np.array([0.99997434, -0.00003754, -0.00716332])
-    y = np.array([0.0000654, 0.99999243, 0.00388963])
-    grid = np.array([[6.3 * (d % 4), 8.5 * (d // 4), 0.0] for d in range(NDISH)])
-    enu = enu_positions(grid, [x, y, np.cross(x, y)])
-    lines = ["# label chan_id ew_m ns_m up_m pol x_m y_m"]
-    for p, pol in enumerate("XY"):
-        for d in range(NDISH):
-            ew, ns, up = enu[d]
-            lines.append(
-                f"A0{d + 1}{pol} {d + 64 * p} {ew} {ns} {up} {pol} {grid[d, 0]} {grid[d, 1]}"
-            )
-    fname = tmp_path / "layout_tilted.txt"
-    fname.write_text("\n".join(lines) + "\n")
-    return CHORDPathfinder.from_config(
-        {"layout_file": str(fname), "dec_pointing": 22.0, "channel_range": [5700, 5704]}
-    )
-
-
-def _source_on_the_meridian(tel, dec, heights):
-    """Calibrated visibilities of a 1 Jy source, of the array with or without heights."""
-    ts, _ = make_point_source_ts()
-    ts.index_map["freq"]["centre"][:] = tel.frequencies
-    ia, ib = ts.prodstack["input_a"], ts.prodstack["input_b"]
-    level = np.column_stack([tel.feedpositions, np.zeros(tel.nfeed)])
-    pos = tel.feedpositions_enu if heights else level
-    uvw = (pos[ia] - pos[ib]).T[:, None] * tel.frequencies[:, None] / 299.792458
-    vis = fringestop_phase(0.0, np.radians(tel.latitude), np.radians(dec), *uvw).conj()
-    _set(ts.vis, np.repeat(vis[:, :, None], len(ts.time), axis=2).astype(np.complex64))
-    return ts
-
-
-@pytest.mark.parametrize("stacked", [False, True])
-def test_feed_heights_are_removed(tilted_tel, stacked):
-    task = CorrectFeedHeights()
-    task.setup(tilted_tel)
-
-    def prepare(heights, dec=22.0):
-        ts = _source_on_the_meridian(tilted_tel, dec, heights)
-        if not stacked:
-            return ts
-        collate = CollateProducts()
-        collate.setup(tilted_tel)
-        return collate.process(ts)
-
-    tilted, level = prepare(True), _full(prepare(False).vis)
-    assert np.abs(_full(tilted.vis) - level).max() > 0.5
-    out = task.process(tilted)
-    # The pointing of the telescope is the default direction
-    assert out.attrs["feed_height_dec"] == pytest.approx(22.0)
-    assert np.allclose(_full(out.vis), level, atol=1e-4)
-
-    # 3 deg from the pointing the phase left is small: within 1 arcmin on the sky
-    out = task.process(prepare(True, dec=25.0))
-    left = np.angle(_full(out.vis) / _full(prepare(False, dec=25.0).vis))
-    prod = out.prodstack
-    length = tilted_tel.feedpositions[prod["input_a"]]
-    length = np.linalg.norm(length - tilted_tel.feedpositions[prod["input_b"]], axis=1)
-    arcmin = 2 * np.pi * np.radians(1 / 60) * tilted_tel.frequencies / 299.792458
-    assert np.all(np.abs(left) <= arcmin[:, None, None] * length[:, None] + 1e-4)
-
-    with pytest.raises(ValueError, match="already corrected"):
-        task.process(out)

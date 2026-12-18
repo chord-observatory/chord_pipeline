@@ -202,21 +202,25 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
     has the same positions, in metres, along two sets of axes:
 
     - ``feedpositions`` (x, y): along the rows and columns of the grid, in its own
-      plane. The spacings are exactly regular, which the redundant average and the ring
-      map need. draco and driftscan use these, and take them as east and north of a
-      level array.
+      plane. The spacings are exactly regular. Use them to tell which baselines are
+      redundant, and where a baseline is in the grid of the ring map.
     - ``feedpositions_enu`` (east, north, up): along the true axes, with the heights.
-      With them the phase of a source is that of its true direction. The X-engine's
-      beamformer and :class:`~chord_pipeline.analysis.calibration.EigenCalibration` use
-      these.
+      Use them for every phase: with the direction of a source along the same axes they
+      give the path of its signal. The X-engine's beamformer and
+      :class:`~chord_pipeline.analysis.calibration.EigenCalibration` use these.
+
+    ``baselines`` and ``baselines_enu`` are the separations of the unique baselines in
+    each of them.
 
     Both are measured positions: ``feed_positions_m`` of the data or ``x_m``, ``y_m`` of
     the layout file, and the same turned by ``grid_orientation``
     (:func:`chord_util.layout.enu_positions`) or ``ew_m``, ``ns_m``, ``up_m``.
 
-    Data calibrated with the second kind have the phases of the tilted array. Before a
-    task that uses the first, refer them to the level array with
-    :class:`~chord_pipeline.analysis.calibration.CorrectFeedHeights`.
+    Calibrated data have the phases of the true positions. A task that takes x, y as
+    east and north, as if the array were level, displaces the sources by about the tilt.
+    Use :class:`~chord_pipeline.analysis.ringmapmaker.RingMapMaker` for the ring map.
+    The beamforming of draco (``BeamFormCat``) uses ``baselines_enu`` if it is a version
+    that knows it.
 
     From a configuration alone (e.g. for simulations) the feeds are those of a
     layout file (:mod:`chord_util.layout`) and the channels those of the X-engine
@@ -275,6 +279,15 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         )
         self.input_labels = np.asarray(labels).astype(str)
         self.input_chan_id = np.asarray(chan_id).astype(int)
+
+    @property
+    def baselines_enu(self):
+        """The unique baselines east, north and up [m], shape (nbase, 3).
+
+        In the order and with the sign of ``baselines``.
+        """
+        feed_a, feed_b = self.uniquepairs.T
+        return self.feedpositions_enu[feed_a] - self.feedpositions_enu[feed_b]
 
     @classmethod
     def from_data(cls, data, inputmap=None, **conf):
