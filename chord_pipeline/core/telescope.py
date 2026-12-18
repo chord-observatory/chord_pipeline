@@ -197,11 +197,13 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
     :class:`~chord_pipeline.core.container.InputMap`, and match the data by
     construction.
 
-    The positions are east and north of the X-engine's grid as it is oriented
-    (``grid_orientation`` of the data, :func:`chord_util.layout.enu_positions`),
-    and ``feedheights`` is the height [m] of each input above the horizontal
-    plane of the origin: the grid is not level, and the X-engine's beamformer and
-    fringestop use these positions.
+    The X-engine's grid is not level. ``feedpositions_enu`` has the positions east,
+    north and up [m] of the grid as it is oriented (``grid_orientation`` of the data,
+    :func:`chord_util.layout.enu_positions`), which the X-engine's beamformer and the
+    eigen-calibration use. ``feedpositions`` has those of the same grid made level: a
+    regular grid, as the tasks downstream (redundant average, ring map, beamforming)
+    expect. :class:`~chord_pipeline.analysis.calibration.CorrectFeedHeights` takes the
+    calibrated visibilities from the first to the second.
 
     From a configuration alone (e.g. for simulations) the feeds are those of a
     layout file (:mod:`chord_util.layout`) and the channels those of the X-engine
@@ -241,14 +243,15 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         if self.dec_pointing is not None:
             self.elevation_pointing_offset = self.dec_pointing - self.latitude
         if self._data_inputs is not None:
-            labels, chan_id, pos, pol, self.feedheights = self._data_inputs
+            labels, chan_id, pos, enu, pol = self._data_inputs
         else:
             layout = chord_layout.read_layout(self.layout_file)
             labels = np.asarray(layout["label"]).astype(str)
             chan_id = np.asarray(layout["chan_id"]).astype(int)
-            pos = np.column_stack([layout["ew_m"], layout["ns_m"]])
-            self.feedheights = np.array(layout["up_m"], dtype=np.float64)
+            enu = np.column_stack([layout["ew_m"], layout["ns_m"], layout["up_m"]])
+            pos = _level_positions(enu)
             pol = np.asarray(layout["pol"]).astype(str)
+        self.feedpositions_enu = np.array(enu, dtype=np.float64)
         self.layout_obj = _InputLayout(
             np.asarray(pos, dtype=np.float64), np.asarray(pol).astype(str)
         )
@@ -283,10 +286,8 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         chan_id = np.asarray(data.index_map["input"]["chan_id"]).astype(int)
         info = data["input_info"]
         # The X-engine gives the positions on its grid, which is not level
-        pos = chord_layout.enu_positions(
-            info["feed_positions_m"][:], data.attrs.get("grid_orientation")
-        )
-        pos, height = pos[:, :2], pos[:, 2]
+        pos = info["feed_positions_m"][:]
+        enu = chord_layout.enu_positions(pos, data.attrs.get("grid_orientation"))
         pol = np.where(np.asarray(info["pol"][:]) == 0, "X", "Y")
 
         if inputmap is not None:
@@ -311,7 +312,7 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
 
         tel = cls.__new__(cls)
         tel._data_freq = freq
-        tel._data_inputs = (labels, chan_id, pos, pol, height)
+        tel._data_inputs = (labels, chan_id, pos[:, :2], enu, pol)
         tel.__init__()
         tel.read_config(conf)
         return tel
@@ -338,6 +339,31 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         beam_map, beam_mask = super()._unique_beams()
         good = ~np.isin(self.input_labels, self.bad_inputs)
         return beam_map, beam_mask & good[:, None] & good[None, :]
+
+
+def _level_positions(enu):
+    """Positions [m] on the plane of the feeds, turned to the horizontal.
+
+    Parameters
+    ----------
+    enu : np.ndarray, shape (ninput, 3)
+        Positions east, north and up.
+
+    Returns
+    -------
+    pos : np.ndarray, shape (ninput, 2)
+    """
+    if not np.any(enu[:, 2]):
+        return enu[:, :2].copy()
+    # The plane up = a east + b north + c, and the smallest rotation that takes its
+    # normal to the vertical
+    plane = np.column_stack([enu[:, :2], np.ones(len(enu))])
+    a, b, _ = np.linalg.lstsq(plane, enu[:, 2], rcond=None)[0]
+    normal = np.array([-a, -b, 1.0]) / np.sqrt(a**2 + b**2 + 1.0)
+    v = np.cross(normal, [0.0, 0.0, 1.0])
+    cross = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    rotation = np.eye(3) + cross + cross @ cross / (1.0 + normal[2])
+    return (enu @ rotation.T)[:, :2]
 
 
 def _labels(index_map_input):

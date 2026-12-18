@@ -6,6 +6,7 @@ from caput import config, pipeline
 from caput.pipeline import tasklib
 from caput.util import mpitools
 from chord_util import layout as chord_layout
+from draco.analysis.ringmapmaker import find_grid_indices
 
 from chord_pipeline.core.container import CHORDTimeStream
 from chord_pipeline.core.dataquery import QueryInputs
@@ -57,6 +58,17 @@ def test_channels_are_the_xengine_channels(layout_file):
     assert np.array_equal(sub.frequencies, 300.0 + 0.1953125 * np.arange(384, 768))
 
 
+def test_the_pathfinder_is_a_regular_grid():
+    """The grid of the ring map, with the tilted layout of chord_util."""
+    tel = CHORDPathfinder.from_config({"channel_range": [0, 1]})
+    assert np.ptp(tel.feedpositions_enu[:, 2]) > 0.1
+    xind, yind, dx, dy = find_grid_indices(tel.baselines)
+    assert (np.abs(xind).max(), np.abs(yind).max()) == (7, 7)
+    assert (dx, dy) == pytest.approx((6.3, 8.5), abs=1e-3)
+    # As many redundant baselines as a level grid: co-pol, XY and YX of the 8 x 8 dishes
+    assert len(tel.baselines) == 451
+
+
 def _inputmap(ts, fm):
     task = QueryInputs()
     task.read_config({"feedmask_file": str(fm), "layout_check": "off"})
@@ -79,7 +91,7 @@ def test_from_data(tstream, acq, mpi_tmp_path):
     assert sorted(tel.bad_inputs) == ["B3p2", "RFIB4p1", "RFIB4p2"]
     pos = tstream["input_info/feed_positions_m"][:]
     assert np.allclose(tel.feedpositions, pos[:, :2])
-    assert np.allclose(tel.feedheights, pos[:, 2])
+    assert np.allclose(tel.feedpositions_enu, pos)
     # A grid that is not level: x axis down to the east
     tilt = np.radians(0.41)
     orientation = np.array(
@@ -90,8 +102,8 @@ def test_from_data(tstream, acq, mpi_tmp_path):
         tilted = CHORDPathfinder.from_data(tstream, im)
     finally:
         del tstream.attrs["grid_orientation"]
-    assert np.allclose(tilted.feedpositions, (pos @ orientation)[:, :2])
-    assert np.allclose(tilted.feedheights, (pos @ orientation)[:, 2])
+    assert np.allclose(tilted.feedpositions_enu, pos @ orientation)
+    assert np.allclose(tilted.feedpositions, pos[:, :2])
     dec = chord_layout.pointing_dec(tstream.attrs)
     assert tel.elevation_pointing_offset == pytest.approx(dec - tel.latitude)
     i = truth["labels"].index("B3p2")

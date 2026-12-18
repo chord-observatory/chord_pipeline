@@ -482,14 +482,15 @@ class EigenCalibration(tasklib.base.ContainerTask):
             prod["input_b"][feeds] = self.phase_ref[pp]
 
         # Compute distances
-        dist = self.telescope.feedpositions.copy()
-        # Height of the feeds, for a telescope that has it (a grid that is not level)
-        height = getattr(self.telescope, "feedheights", None)
-        height = np.zeros(len(dist)) if height is None else np.array(height, dtype=float)
+        dist = self.telescope.feedpositions
+        # With the height of the feeds, for a telescope that has it (a grid that is not
+        # level)
+        dist = np.array(getattr(self.telescope, "feedpositions_enu", dist), dtype=float)
+        if dist.shape[1] == 2:
+            dist = np.column_stack([dist, np.zeros(len(dist))])
         for pp, feeds in enumerate(pol):
             dist_ref = dist[self.phase_ref[pp], :]
             dist[feeds, :] = dist[feeds, :] - dist_ref
-            height[feeds] = height[feeds] - height[self.phase_ref[pp]]
 
         # Check for feeds that do not have a valid distance (feedpos are set to nan)
         no_distance = np.flatnonzero(np.any(np.isnan(dist), axis=1))
@@ -633,7 +634,7 @@ class EigenCalibration(tasklib.base.ContainerTask):
                     src_dec,
                     dist[feeds, 0, np.newaxis] / lmbda,
                     dist[feeds, 1, np.newaxis] / lmbda,
-                    height[feeds, np.newaxis] / lmbda,
+                    dist[feeds, 2, np.newaxis] / lmbda,
                 )
 
                 # Normalize by source flux
@@ -1490,3 +1491,89 @@ class InterpolateGainFullBand(InterpolateGainOverFrequency):
             window=self.window,
             min_valid=self.min_valid,
         )
+
+
+class CorrectFeedHeights(tasklib.base.ContainerTask):
+    """Refer calibrated visibilities to a level array.
+
+    The grid of the pathfinder is not level, and `EigenCalibration` takes the heights
+    of the feeds into account. The calibrated visibilities then still have the phase of
+    the heights, which the tasks downstream (ring map, beamforming to a catalogue, ...)
+    don't know about: they use the positions on a level grid, and the sources would be
+    displaced by about the tilt of the grid.
+
+    This takes the phases from the feeds' positions (`feedpositions_enu` of the telescope)
+    to those on the level grid (`feedpositions`) for a source at declination `dec` on the
+    meridian, so that nothing downstream has to change. It is exact in that direction.
+    Elsewhere what is left is a displacement of the tilt times the difference of
+    sin(altitude), below 1 arcmin within 3 deg of the pathfinder's pointing at Dec 22.
+
+    Use it once, on visibilities calibrated with gains that were solved with the heights
+    (not on the raw ones: the gains would put the phase back), before or after they are
+    averaged over redundant baselines.
+
+    Attributes
+    ----------
+    dec : float, optional
+        Declination [deg] at which the correction is exact. Default the pointing of the
+        telescope.
+    """
+
+    dec = config.Property(proptype=float, default=None)
+
+    def setup(self, manager: io.TelescopeConvertible):
+        """Set the telescope.
+
+        Parameters
+        ----------
+        manager
+            The telescope, with the feeds' positions (`feedpositions_enu`) and those on
+            the level grid (`feedpositions`).
+        """
+        self.telescope = io.get_telescope(manager)
+
+    def process(self, data):
+        """Remove the phase of the feed heights, in place.
+
+        Parameters
+        ----------
+        data : TimeStream or SiderealStream
+            Calibrated visibilities.
+
+        Returns
+        -------
+        data : same as input
+            The same container.
+        """
+        if "feed_height_dec" in data.attrs:
+            raise ValueError("The feed heights of these data are already corrected.")
+
+        tel = self.telescope
+        dec = self.dec
+        if dec is None:
+            dec = tel.latitude + tel.elevation_pointing_offset
+
+        prod = data.prodstack
+        offset = np.array(tel.feedpositions_enu)
+        offset[:, :2] -= tel.feedpositions
+        offset = offset[prod["input_a"]] - offset[prod["input_b"]]
+
+        data.redistribute("freq")
+        vis = data.vis[:].local_array
+        freq = data.freq[data.vis[:].local_bounds]
+
+        for ff, fr in enumerate(freq):
+            vis[ff] *= interferometry.fringestop_phase(
+                0.0,
+                np.radians(tel.latitude),
+                np.radians(dec),
+                *(offset.T * fr * 1e6 / scipy.constants.c),
+            )[:, np.newaxis]
+
+        data.attrs["feed_height_dec"] = dec
+        self.log.info(
+            f"Corrected for feed heights (range {np.ptp(tel.feedpositions_enu[:, 2]):.2f} m) "
+            f"at Dec {dec:.2f} deg."
+        )
+
+        return data
