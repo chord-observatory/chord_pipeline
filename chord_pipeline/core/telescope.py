@@ -197,11 +197,30 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
     :class:`~chord_pipeline.core.container.InputMap`, and match the data by
     construction.
 
-    The positions are east and north of the X-engine's grid as it is oriented
-    (``grid_orientation`` of the data, :func:`chord_util.layout.enu_positions`),
-    and ``feedheights`` is the height [m] of each input above the horizontal
-    plane of the origin: the grid is not level, and the X-engine's beamformer and
-    fringestop use these positions.
+    **Positions of the feeds.** The feeds are on a regular grid, and the plane of the
+    grid is tilted (0.41 deg down to the east, 0.22 deg up to the north). The telescope
+    has the same positions, in metres, along two sets of axes:
+
+    - ``feedpositions`` (x, y): along the rows and columns of the grid, in its own
+      plane. The spacings are exactly regular. Use them to tell which baselines are
+      redundant, and where a baseline is in the grid of the ring map.
+    - ``feedpositions_enu`` (east, north, up): along the true axes, with the heights.
+      Use them for every phase: with the direction of a source along the same axes they
+      give the path of its signal. The X-engine's beamformer and
+      :class:`~chord_pipeline.analysis.calibration.EigenCalibration` use these.
+
+    ``baselines`` and ``baselines_enu`` are the separations of the unique baselines in
+    each of them.
+
+    Both are measured positions: ``feed_positions_m`` of the data or ``x_m``, ``y_m`` of
+    the layout file, and the same turned by ``grid_orientation``
+    (:func:`chord_util.layout.enu_positions`) or ``ew_m``, ``ns_m``, ``up_m``.
+
+    Calibrated data have the phases of the true positions. A task that takes x, y as
+    east and north, as if the array were level, displaces the sources by about the tilt.
+    Use :class:`~chord_pipeline.analysis.ringmapmaker.RingMapMaker` for the ring map.
+    The beamforming of draco (``BeamFormCat``) uses ``baselines_enu`` if it is a version
+    that knows it.
 
     From a configuration alone (e.g. for simulations) the feeds are those of a
     layout file (:mod:`chord_util.layout`) and the channels those of the X-engine
@@ -241,19 +260,34 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         if self.dec_pointing is not None:
             self.elevation_pointing_offset = self.dec_pointing - self.latitude
         if self._data_inputs is not None:
-            labels, chan_id, pos, pol, self.feedheights = self._data_inputs
+            labels, chan_id, pos, enu, pol = self._data_inputs
         else:
             layout = chord_layout.read_layout(self.layout_file)
             labels = np.asarray(layout["label"]).astype(str)
             chan_id = np.asarray(layout["chan_id"]).astype(int)
-            pos = np.column_stack([layout["ew_m"], layout["ns_m"]])
-            self.feedheights = np.array(layout["up_m"], dtype=np.float64)
+            enu = np.column_stack([layout["ew_m"], layout["ns_m"], layout["up_m"]])
+            pos = np.column_stack([layout["x_m"], layout["y_m"]])
+            if not np.all(np.isfinite(pos)):
+                raise ValueError(
+                    "The layout file has heights but not the positions on the grid "
+                    "(x_m, y_m): write it with chord_util.layout.write_layout."
+                )
             pol = np.asarray(layout["pol"]).astype(str)
+        self.feedpositions_enu = np.array(enu, dtype=np.float64)
         self.layout_obj = _InputLayout(
             np.asarray(pos, dtype=np.float64), np.asarray(pol).astype(str)
         )
         self.input_labels = np.asarray(labels).astype(str)
         self.input_chan_id = np.asarray(chan_id).astype(int)
+
+    @property
+    def baselines_enu(self):
+        """The unique baselines east, north and up [m], shape (nbase, 3).
+
+        In the order and with the sign of ``baselines``.
+        """
+        feed_a, feed_b = self.uniquepairs.T
+        return self.feedpositions_enu[feed_a] - self.feedpositions_enu[feed_b]
 
     @classmethod
     def from_data(cls, data, inputmap=None, **conf):
@@ -282,11 +316,9 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
         labels = _labels(data.index_map["input"])
         chan_id = np.asarray(data.index_map["input"]["chan_id"]).astype(int)
         info = data["input_info"]
-        # The X-engine gives the positions on its grid, which is not level
-        pos = chord_layout.enu_positions(
-            info["feed_positions_m"][:], data.attrs.get("grid_orientation")
-        )
-        pos, height = pos[:, :2], pos[:, 2]
+        # The X-engine gives the positions on its grid, and the orientation of the grid
+        pos = info["feed_positions_m"][:]
+        enu = chord_layout.enu_positions(pos, data.attrs.get("grid_orientation"))
         pol = np.where(np.asarray(info["pol"][:]) == 0, "X", "Y")
 
         if inputmap is not None:
@@ -311,7 +343,7 @@ class CHORDPathfinder(_CHORDDefaults, PolarisedTelescope):
 
         tel = cls.__new__(cls)
         tel._data_freq = freq
-        tel._data_inputs = (labels, chan_id, pos, pol, height)
+        tel._data_inputs = (labels, chan_id, pos[:, :2], enu, pol)
         tel.__init__()
         tel.read_config(conf)
         return tel
