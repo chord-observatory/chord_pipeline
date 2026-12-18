@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from chord_util.layout import enu_positions
 from draco.analysis.transform import CollateProducts
 from draco.core import containers
 from draco.util.interferometry import fringestop_phase
@@ -367,12 +368,17 @@ def test_interpolate_gain_full_band_after_absorption():
 @pytest.fixture
 def tilted_tel(tmp_path):
     """Two rows of dishes on a grid tilted like the pathfinder's."""
-    lines = ["# label chan_id ew_m ns_m up_m pol"]
+    x = np.array([0.99997434, -0.00003754, -0.00716332])
+    y = np.array([0.0000654, 0.99999243, 0.00388963])
+    grid = np.array([[6.3 * (d % 4), 8.5 * (d // 4), 0.0] for d in range(NDISH)])
+    enu = enu_positions(grid, [x, y, np.cross(x, y)])
+    lines = ["# label chan_id ew_m ns_m up_m pol x_m y_m"]
     for p, pol in enumerate("XY"):
         for d in range(NDISH):
-            ew, ns = 6.3 * (d % 4), 8.5 * (d // 4)
-            up = -0.00716 * ew + 0.00389 * ns
-            lines.append(f"A0{d + 1}{pol} {d + 64 * p} {ew} {ns} {up} {pol}")
+            ew, ns, up = enu[d]
+            lines.append(
+                f"A0{d + 1}{pol} {d + 64 * p} {ew} {ns} {up} {pol} {grid[d, 0]} {grid[d, 1]}"
+            )
     fname = tmp_path / "layout_tilted.txt"
     fname.write_text("\n".join(lines) + "\n")
     return CHORDPathfinder.from_config(

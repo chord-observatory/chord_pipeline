@@ -483,8 +483,8 @@ class EigenCalibration(tasklib.base.ContainerTask):
 
         # Compute distances
         dist = self.telescope.feedpositions
-        # With the height of the feeds, for a telescope that has it (a grid that is not
-        # level)
+        # True east, north and up, for a telescope that has them (a grid that is not
+        # level): the gains are then those of the instrument only
         dist = np.array(getattr(self.telescope, "feedpositions_enu", dist), dtype=float)
         if dist.shape[1] == 2:
             dist = np.column_stack([dist, np.zeros(len(dist))])
@@ -1496,21 +1496,39 @@ class InterpolateGainFullBand(InterpolateGainOverFrequency):
 class CorrectFeedHeights(tasklib.base.ContainerTask):
     """Refer calibrated visibilities to a level array.
 
-    The grid of the pathfinder is not level, and `EigenCalibration` takes the heights
-    of the feeds into account. The calibrated visibilities then still have the phase of
-    the heights, which the tasks downstream (ring map, beamforming to a catalogue, ...)
-    don't know about: they use the positions on a level grid, and the sources would be
-    displaced by about the tilt of the grid.
+    Same idea as ``CorrectTelescopeRotation`` in ch_pipeline: one phase per baseline and
+    channel, applied once, so that no task downstream has to know about the tilt.
 
-    This takes the phases from the feeds' positions (`feedpositions_enu` of the telescope)
-    to those on the level grid (`feedpositions`) for a source at declination `dec` on the
-    meridian, so that nothing downstream has to change. It is exact in that direction.
-    Elsewhere what is left is a displacement of the tilt times the difference of
-    sin(altitude), below 1 arcmin within 3 deg of the pathfinder's pointing at Dec 22.
+    **Why.** The grid of the pathfinder is tilted, so the feeds are at different heights
+    (0.55 m between the lowest and the highest). The phase of a source on the baseline
+    of two feeds is ``2 pi / lambda * b.s``, with ``b`` their separation and ``s`` the
+    direction of the source, both along true east, north and up. `EigenCalibration` uses
+    these positions (``feedpositions_enu`` of the telescope), so the gains describe the
+    instrument only, and the calibrated visibilities keep the phase of the heights. The
+    ring map, `BeamFormCat` and the other tasks use the separation on the regular grid,
+    ``b_grid`` (``feedpositions``), as if the array were level. With data of the tilted
+    array they displace the sources by about the tilt, or lose them.
 
-    Use it once, on visibilities calibrated with gains that were solved with the heights
-    (not on the raw ones: the gains would put the phase back), before or after they are
-    averaged over redundant baselines.
+    **What.** Multiplies every visibility by ``exp(-2 pi i / lambda * (b - b_grid).s0)``,
+    with ``s0`` the direction at declination `dec` on the meridian. The data are then
+    those of a level array with the feeds at ``feedpositions``. For example, A02X is
+    4.5 cm lower than A01X, which is 4.0 cm of path for a source at Dec 22: 68 deg of
+    phase at 1.4 GHz.
+
+    **How exact.** Exact for a source in the direction ``s0``. The path of a height
+    depends on the altitude of the source, so in another direction a displacement is
+    left, of about the tilt (0.47 deg) times the difference of sin(altitude). With the
+    pathfinder pointing at Dec 22 it is 0.7 arcmin for a source 3 deg north or south and
+    2-3 arcmin for one at 10 deg. The resolution is about 14 arcmin at 1.4 GHz, where the
+    primary beam covers a degree or two from the pointing, and 50 arcmin at 400 MHz.
+
+    **When.** Once, after `ApplyGain`, before or after the redundant average
+    (`CollateProducts`). Not on:
+
+    - raw visibilities: the gains would put the phase back;
+    - data calibrated with gains that were solved without the heights (made before
+      chord_pipeline #15, merged on 7 December 2026): these have the phase of the
+      heights in the gains.
 
     Attributes
     ----------
@@ -1527,13 +1545,13 @@ class CorrectFeedHeights(tasklib.base.ContainerTask):
         Parameters
         ----------
         manager
-            The telescope, with the feeds' positions (`feedpositions_enu`) and those on
-            the level grid (`feedpositions`).
+            The telescope, with ``feedpositions`` and ``feedpositions_enu``
+            (:class:`~chord_pipeline.core.telescope.CHORDPathfinder`).
         """
         self.telescope = io.get_telescope(manager)
 
     def process(self, data):
-        """Remove the phase of the feed heights, in place.
+        """Take the phases from the tilted array to the level one, in place.
 
         Parameters
         ----------
@@ -1543,7 +1561,8 @@ class CorrectFeedHeights(tasklib.base.ContainerTask):
         Returns
         -------
         data : same as input
-            The same container.
+            The same container. Its attribute ``feed_height_dec`` is the declination of
+            the correction; data that already have it are refused.
         """
         if "feed_height_dec" in data.attrs:
             raise ValueError("The feed heights of these data are already corrected.")
@@ -1554,6 +1573,7 @@ class CorrectFeedHeights(tasklib.base.ContainerTask):
             dec = tel.latitude + tel.elevation_pointing_offset
 
         prod = data.prodstack
+        # b - b_grid of every baseline: east, north and up [m]
         offset = np.array(tel.feedpositions_enu)
         offset[:, :2] -= tel.feedpositions
         offset = offset[prod["input_a"]] - offset[prod["input_b"]]

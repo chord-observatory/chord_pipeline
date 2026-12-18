@@ -64,9 +64,18 @@ def test_the_pathfinder_is_a_regular_grid():
     assert np.ptp(tel.feedpositions_enu[:, 2]) > 0.1
     xind, yind, dx, dy = find_grid_indices(tel.baselines)
     assert (np.abs(xind).max(), np.abs(yind).max()) == (7, 7)
-    assert (dx, dy) == pytest.approx((6.3, 8.5), abs=1e-3)
+    assert (dx, dy) == pytest.approx((6.300157, 8.500058), abs=1e-6)
     # As many redundant baselines as a level grid: co-pol, XY and YX of the 8 x 8 dishes
     assert len(tel.baselines) == 451
+
+
+def test_layout_with_heights_needs_the_grid(tmp_path):
+    path = tmp_path / "layout.txt"
+    path.write_text(
+        "# label chan_id ew_m ns_m up_m pol\nA01X 0 0.0 0.0 0.0 X\nA02X 1 6.3 0.0 -0.05 X\n"
+    )
+    with pytest.raises(ValueError, match="positions on the grid"):
+        CHORDPathfinder.from_config({"layout_file": str(path)})
 
 
 def _inputmap(ts, fm):
