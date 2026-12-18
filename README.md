@@ -13,8 +13,14 @@ Important notes:
 
 ## Installation
 
-1. Prerequisites: `python3`, `pip`, `virtualenv`, and SSH access to GitHub for
-   the repositories listed in `requirements.txt` (chord_util is private).
+1. Prerequisites: `python3`, `pip`, `virtualenv`, and Rust (`cargo`) to build
+   wyvern. On Fir, load the modules first:
+
+    ```sh
+    module use /project/rrg-kmsmith/shared/chord_env/modules/modulefiles
+    module load chord/python/2025.05 rust
+    ```
+
 2. From the repository root, create and populate the environment (the
    dependencies are cloned into `venv/src`):
 

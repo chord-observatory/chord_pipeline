@@ -1,10 +1,11 @@
 Cython
 h5py
--e git+ssh://git@github.com/radiocosmology/caput#egg=caput
--e git+ssh://git@github.com/radiocosmology/fluxcat#egg=fluxcat
--e git+ssh://git@github.com/radiocosmology/cora#egg=cora
--e git+ssh://git@github.com/radiocosmology/driftscan#egg=driftscan
--e git+ssh://git@github.com/radiocosmology/draco#egg=draco
--e git+ssh://git@github.com/chord-observatory/chord_util#egg=chord_util
+-e git+https://github.com/radiocosmology/caput#egg=caput
+-e git+https://github.com/radiocosmology/fluxcat#egg=fluxcat
+-e git+https://github.com/radiocosmology/cora#egg=cora
+-e git+https://github.com/radiocosmology/driftscan#egg=driftscan
+-e git+https://github.com/radiocosmology/draco#egg=draco
+-e git+https://github.com/chord-observatory/chord_ephem#egg=chord_ephem
+-e git+https://github.com/chord-observatory/chord_util#egg=chord_util
 # chord_util.cal_utils.interpolate_gain (InterpolateGainOverFrequency)
 scikit-learn
