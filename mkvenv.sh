@@ -60,6 +60,14 @@ while getopts 'hn:v:e:irls' OPTION; do
 done
 shift "$(($OPTIND -1))"
 
+# Stop at the first error
+set -e
+
+if ! command -v cargo > /dev/null; then
+    echo "Rust (cargo) is needed to build wyvern: install it, or on the Alliance clusters 'module load rust'." >&2
+    exit 1
+fi
+
 # Optionally remove existing environment
 if ${reset_env} && [ -d "$venv_path" ]; then
     rm -rf "$venv_path"
@@ -73,8 +81,17 @@ else
 fi
 source $venv_path/bin/activate
 
-# Need to update these
-"$VENV_PATH/bin/python" -m pip install -U  "packaging>=24.2" trove-classifiers
+# The build tools must be recent: caput needs setuptools >= 77, and the builds below use
+# the ones of this environment (--no-build-isolation)
+pip install -U "setuptools>=77" "packaging>=24.2" trove-classifiers
+
+# wyvern (needed by draco) is written in Rust. It is built on its own, as its build tool
+# (maturin) is only available with build isolation. Not the wyvern package of PyPI.
+pip install --no-deps "wyvern @ git+https://github.com/radiocosmology/wyvern.git#subdirectory=bindings/python"
+
+# scikit-image (needed by draco) needs tifffile. The legacy resolver used below takes the
+# newest version, even if it doesn't support this Python, so install it first.
+pip install scikit-image
 
 # Install the packages
 mkdir -p $code_path
